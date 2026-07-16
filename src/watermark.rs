@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ab_glyph::{point, Font, Glyph, PxScale, ScaleFont};
+use ab_glyph::{point, Font, PxScale, ScaleFont};
 use image::{DynamicImage, ImageBuffer, Rgba};
 
 use crate::cli::AddArgs;
@@ -80,13 +80,21 @@ pub fn add_watermark(input: &Path, output: &Path, args: &AddArgs) -> AppResult<(
     let exif = crate::exif::read_exif(input)?;
 
     // 3. Compute effective font size and border height
-    let (effective_font_size, effective_border_height) = compute_effective_sizes(&img, &opts, &exif)?;
+    let (effective_font_size, effective_border_height) =
+        compute_effective_sizes(&img, &opts, &exif)?;
 
     // 4. Extend image bottom with border
     let mut watermarked = extend_bottom(&img, effective_border_height)?;
 
     // 5. Render watermark text
-    render_watermark_text(&mut watermarked, &opts.font_path, effective_font_size, &exif, effective_border_height, &opts.text_color)?;
+    render_watermark_text(
+        &mut watermarked,
+        &opts.font_path,
+        effective_font_size,
+        &exif,
+        effective_border_height,
+        &opts.text_color,
+    )?;
 
     // 6. Save the output image
     save_image(&watermarked, output)?;
@@ -101,25 +109,26 @@ pub fn add_watermark(input: &Path, output: &Path, args: &AddArgs) -> AppResult<(
 
 /// Load an image from file, handling NEF/RAW via ImageMagick
 fn load_image(path: &Path) -> AppResult<DynamicImage> {
-    let ext = path.extension()
+    let ext = path
+        .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
 
-    // Handle RAW formats via ImageMagick
     if is_raw_format(&ext) {
         return load_via_imagemagick(path);
     }
 
-    // Load directly
-    image::open(path)
-        .map_err(|e| AppError::ImageError(e))
+    image::open(path).map_err(|e| AppError::ImageError(e))
 }
 
 /// Check if extension is a RAW format
 fn is_raw_format(ext: &str) -> bool {
     let ext_lower = ext.to_lowercase();
-    matches!(ext_lower.as_str(), "nef" | "cr2" | "cr3" | "raf" | "orf" | "sr2" | "dng" | "arw" | "raw")
+    matches!(
+        ext_lower.as_str(),
+        "nef" | "cr2" | "cr3" | "raf" | "orf" | "sr2" | "dng" | "arw" | "raw"
+    )
 }
 
 /// Load a RAW image via ImageMagick conversion to PNG
@@ -132,13 +141,15 @@ fn load_via_imagemagick(path: &Path) -> AppResult<DynamicImage> {
             .unwrap_or("unknown")
     ));
 
-    // Convert RAW to PNG using ImageMagick
     let status = std::process::Command::new("magick")
         .args([path, &temp_path])
         .status()
         .map_err(|e| AppError::IoError(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            format!("ImageMagick 'magick' command not found: {}. Please install imagemagick.", e),
+            format!(
+                "ImageMagick 'magick' command not found: {}. Please install imagemagick.",
+                e
+            ),
         )))?;
 
     if !status.success() {
@@ -148,12 +159,8 @@ fn load_via_imagemagick(path: &Path) -> AppResult<DynamicImage> {
         )));
     }
 
-    // Load the converted PNG
     let img = image::open(&temp_path)?;
-
-    // Clean up temp file
     let _ = std::fs::remove_file(&temp_path);
-
     Ok(img)
 }
 
@@ -171,7 +178,11 @@ fn extend_bottom(img: &DynamicImage, height: u32) -> AppResult<DynamicImage> {
 }
 
 /// Compute effective font size and border height based on image dimensions
-fn compute_effective_sizes(img: &DynamicImage, opts: &WatermarkOpts, exif: &ExifData) -> AppResult<(u32, u32)> {
+fn compute_effective_sizes(
+    img: &DynamicImage,
+    opts: &WatermarkOpts,
+    exif: &ExifData,
+) -> AppResult<(u32, u32)> {
     use image::GenericImageView;
     let (img_w, _) = img.dimensions();
 
@@ -186,8 +197,8 @@ fn compute_effective_sizes(img: &DynamicImage, opts: &WatermarkOpts, exif: &Exif
 
     // Auto-scale font size based on image width
     let effective_font_size = if opts.font_size <= 16 {
-        let auto_size = (img_w as f32 / 80.0).round() as u32;
-        auto_size.clamp(16, 120)
+        let auto_size = (img_w as f32 / 50.0).round() as u32;
+        auto_size.clamp(20, 150)
     } else {
         opts.font_size
     };
@@ -195,7 +206,8 @@ fn compute_effective_sizes(img: &DynamicImage, opts: &WatermarkOpts, exif: &Exif
     let scale = PxScale::from(effective_font_size as f32);
     let scaled = font.as_scaled(scale);
     let text_height = scaled.height().abs() + scaled.line_gap();
-    let effective_border_height = opts.border_height.max((text_height * 1.6).ceil() as u32);
+    // Use 2.0x multiplier for comfortable padding above/below text
+    let effective_border_height = opts.border_height.max((text_height * 2.0).ceil() as u32);
 
     Ok((effective_font_size, effective_border_height))
 }
@@ -232,20 +244,82 @@ fn render_watermark_text(
 
     // Center text horizontally in the border area
     let start_x = ((img_w as f32 - text_width) / 2.0).max(0.0);
-    // Center text vertically in the border area
-    let ascent = scaled.ascent();
-    let descent = scaled.descent(); // negative value
-    let text_total_height = ascent - descent; // positive
+
+    // --- Two-pass approach for vertical centering ---
+    // Pass 1: render glyphs at y=0 to measure actual pixel bounds
+    let mut min_py = f32::INFINITY;
+    let mut max_py = f32::NEG_INFINITY;
+    let mut cursor_x = start_x;
+
+    for c in text.chars() {
+        let gid = scaled.glyph_id(c);
+        let advance = scaled.h_advance(gid);
+        let glyph = gid.with_scale_and_position(scale, point(cursor_x, 0.0));
+        cursor_x += advance;
+
+        if let Some(outlined) = font.outline_glyph(glyph) {
+            let b = outlined.px_bounds();
+            min_py = min_py.min(b.min.y);
+            max_py = max_py.max(b.max.y);
+        }
+    }
+
+    let text_pixel_height = (max_py - min_py).max(1.0);
     let border_top = img_h - border_height;
     let border_top_f = border_top as f32;
-    // Baseline position: shift text so it's centered in the border
-    // text occupies [baseline + descent, baseline + ascent]
-    // We want: baseline + descent = border_top + (border_height - text_total_height) / 2
-    let start_y = border_top_f + (border_height as f32 - text_total_height) / 2.0 - descent;
 
-    draw_text(img, &font, &text, start_x, start_y, scale, text_color, img_w, img_h, border_height)?;
+    // Pass 2: position glyphs so their pixel bounds are centered in the border
+    let target_min_y = border_top_f + (border_height as f32 - text_pixel_height) / 2.0;
+    let y_offset = target_min_y - min_py;
+
+    cursor_x = start_x;
+    for c in text.chars() {
+        let gid = scaled.glyph_id(c);
+        let advance = scaled.h_advance(gid);
+        let mut glyph = gid.with_scale_and_position(scale, point(cursor_x, 0.0));
+        glyph.position.y += y_offset;
+        cursor_x += advance;
+
+        if let Some(outlined) = font.outline_glyph(glyph) {
+            let bounds = outlined.px_bounds();
+            outlined.draw(|lx, ly, alpha| {
+                // Convert rasterizer-local coords to global image coords
+                let gx = lx as f32 + bounds.min.x;
+                let gy = ly as f32 + bounds.min.y;
+                if gx >= 0.0
+                    && gy >= 0.0
+                    && gx < img_w as f32
+                    && gy < img_h as f32
+                    && gy >= border_top as f32
+                {
+                    let px = gx as u32;
+                    let py = gy as u32;
+                    let fg_alpha = (alpha.min(1.0) * 255.0) as u8;
+                    let existing = buf_get(img, px, py);
+                    let blended = blend_pixels(text_color, fg_alpha, &existing);
+                    buf_put(img, px, py, blended);
+                }
+            });
+        }
+    }
 
     Ok(())
+}
+
+/// Get pixel from DynamicImage
+fn buf_get(img: &DynamicImage, x: u32, y: u32) -> Rgba<u8> {
+    match img {
+        DynamicImage::ImageRgba8(b) => *b.get_pixel(x, y),
+        _ => Rgba([0, 0, 0, 0]),
+    }
+}
+
+/// Set pixel on DynamicImage (returns new image)
+fn buf_put(img: &mut DynamicImage, x: u32, y: u32, color: Rgba<u8>) {
+    match img {
+        DynamicImage::ImageRgba8(b) => b.put_pixel(x, y, color),
+        _ => {}
+    }
 }
 
 /// Calculate total width of all glyphs in text at given scale
@@ -259,67 +333,6 @@ fn scaled_glyphs_total_width(font: &ab_glyph::FontVec, text: &str, scale: PxScal
     total
 }
 
-/// Draw text onto the image buffer using ab_glyph outlined glyphs
-fn draw_text(
-    img: &mut DynamicImage,
-    font: &ab_glyph::FontVec,
-    text: &str,
-    start_x: f32,
-    start_y: f32,
-    scale: PxScale,
-    color: &Rgba<u8>,
-    img_w: u32,
-    img_h: u32,
-    border_height: u32,
-) -> AppResult<()> {
-    let mut buf = match img {
-        DynamicImage::ImageRgba8(b) => b.clone(),
-        _ => img.to_rgba8(),
-    };
-
-    let border_top = img_h - border_height;
-
-    // Position all glyphs
-    let mut glyphs: Vec<Glyph> = Vec::new();
-    let mut cursor_x = start_x;
-
-    let scaled = font.as_scaled(scale);
-    for c in text.chars() {
-        let gid = scaled.glyph_id(c);
-        let advance = scaled.h_advance(gid);
-        let glyph = gid.with_scale_and_position(scale, point(cursor_x, start_y));
-        glyphs.push(glyph);
-        cursor_x += advance;
-    }
-
-    // Outline and draw each glyph
-    for glyph in &glyphs {
-        if let Some(outlined) = font.outline_glyph(glyph.clone()) {
-            let bounds = outlined.px_bounds();
-            let off_x = bounds.min.x;
-            let off_y = bounds.min.y;
-            outlined.draw(|lx, ly, alpha| {
-                // Convert local rasterizer coordinates to global image coordinates
-                let gx = lx as f32 + off_x;
-                let gy = ly as f32 + off_y;
-                if gx >= 0.0 && gy >= 0.0 && gx < img_w as f32 && gy < img_h as f32 {
-                    let px = gx as u32;
-                    let py = gy as u32;
-                    if py >= border_top {
-                        let fg_alpha = (alpha.min(1.0) * 255.0) as u8;
-                        let existing = buf.get_pixel(px, py);
-                        let blended = blend_pixels(color, fg_alpha, existing);
-                        buf.put_pixel(px, py, blended);
-                    }
-                }
-            });
-        }
-    }
-
-    *img = DynamicImage::ImageRgba8(buf);
-    Ok(())
-}
-
 /// Blend a foreground pixel with alpha over a background pixel
 fn blend_pixels(fg: &Rgba<u8>, fg_alpha: u8, bg: &Rgba<u8>) -> Rgba<u8> {
     let fg_a = fg_alpha as f32 / 255.0;
@@ -329,7 +342,9 @@ fn blend_pixels(fg: &Rgba<u8>, fg_alpha: u8, bg: &Rgba<u8>) -> Rgba<u8> {
     let mut out = [0u8; 4];
 
     for c in 0..3 {
-        out[c] = ((fg[c] as f32 * fg_a + bg[c] as f32 * bg_a * (1.0 - fg_a)) / out_a.max(0.001)) as u8;
+        out[c] = ((fg[c] as f32 * fg_a + bg[c] as f32 * bg_a * (1.0 - fg_a))
+            / out_a
+            .max(0.001)) as u8;
     }
     out[3] = (out_a * 255.0) as u8;
 
@@ -338,48 +353,40 @@ fn blend_pixels(fg: &Rgba<u8>, fg_alpha: u8, bg: &Rgba<u8>) -> Rgba<u8> {
 
 /// Save image in the appropriate format
 fn save_image(img: &DynamicImage, path: &Path) -> AppResult<()> {
-    let ext = path.extension()
+    let ext = path
+        .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("jpg")
         .to_lowercase();
 
     match ext.as_str() {
-        "jpg" | "jpeg" => {
-            img.clone()
-                .save_with_format(path, image::ImageFormat::Jpeg)
-                .map_err(|e| AppError::ImageError(e))?;
-        }
-        "png" => {
-            img.clone()
-                .save(path)
-                .map_err(|e| AppError::ImageError(e))?;
-        }
-        "webp" => {
-            img.clone()
-                .save_with_format(path, image::ImageFormat::WebP)
-                .map_err(|e| AppError::ImageError(e))?;
-        }
-        "gif" => {
-            img.clone()
-                .save(path)
-                .map_err(|e| AppError::ImageError(e))?;
-        }
-        "bmp" => {
-            img.clone()
-                .save(path)
-                .map_err(|e| AppError::ImageError(e))?;
-        }
-        "tiff" | "tif" => {
-            img.clone()
-                .save(path)
-                .map_err(|e| AppError::ImageError(e))?;
-        }
-        _ => {
-            img.clone()
-                .save(path)
-                .map_err(|e| AppError::ImageError(e))?;
-        }
+        "jpg" | "jpeg" => img
+            .clone()
+            .save_with_format(path, image::ImageFormat::Jpeg)
+            .map_err(|e| AppError::ImageError(e)),
+        "png" => img
+            .clone()
+            .save(path)
+            .map_err(|e| AppError::ImageError(e)),
+        "webp" => img
+            .clone()
+            .save_with_format(path, image::ImageFormat::WebP)
+            .map_err(|e| AppError::ImageError(e)),
+        "gif" => img
+            .clone()
+            .save(path)
+            .map_err(|e| AppError::ImageError(e)),
+        "bmp" => img
+            .clone()
+            .save(path)
+            .map_err(|e| AppError::ImageError(e)),
+        "tiff" | "tif" => img
+            .clone()
+            .save(path)
+            .map_err(|e| AppError::ImageError(e)),
+        _ => img
+            .clone()
+            .save(path)
+            .map_err(|e| AppError::ImageError(e)),
     }
-
-    Ok(())
 }
