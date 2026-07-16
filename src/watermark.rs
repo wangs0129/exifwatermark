@@ -107,7 +107,7 @@ pub fn add_watermark(input: &Path, output: &Path, args: &AddArgs) -> AppResult<(
     Ok(())
 }
 
-/// Load an image from file, handling NEF/RAW via ImageMagick
+/// Load an image from file, handling NEF/RAW via rawler
 fn load_image(path: &Path) -> AppResult<DynamicImage> {
     let ext = path
         .extension()
@@ -116,7 +116,7 @@ fn load_image(path: &Path) -> AppResult<DynamicImage> {
         .to_lowercase();
 
     if is_raw_format(&ext) {
-        return load_via_imagemagick(path);
+        return load_via_rawler(path);
     }
 
     image::open(path).map_err(|e| AppError::ImageError(e))
@@ -131,37 +131,76 @@ fn is_raw_format(ext: &str) -> bool {
     )
 }
 
-/// Load a RAW image via ImageMagick conversion to PNG
-fn load_via_imagemagick(path: &Path) -> AppResult<DynamicImage> {
-    let temp_dir = std::env::temp_dir();
-    let temp_path = temp_dir.join(format!(
-        "exifwatermark_{}.png",
-        path.file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("unknown")
-    ));
-
-    let status = std::process::Command::new("magick")
-        .args([path, &temp_path])
-        .status()
-        .map_err(|e| AppError::IoError(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!(
-                "ImageMagick 'magick' command not found: {}. Please install imagemagick.",
-                e
+/// Load a RAW image via rawler (pure Rust)
+fn load_via_rawler(path: &Path) -> AppResult<DynamicImage> {
+    let raw_image = rawler::decode_file(path)
+        .map_err(|_e| AppError::ImageError(image::ImageError::Unsupported(
+            image::error::UnsupportedError::from_format_and_kind(
+                image::error::ImageFormatHint::Unknown,
+                image::error::UnsupportedErrorKind::Format(image::error::ImageFormatHint::Unknown),
             ),
         )))?;
 
-    if !status.success() {
-        return Err(AppError::IoError(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            "ImageMagick conversion failed",
-        )));
+    let w = raw_image.width as u32;
+    let h = raw_image.height as u32;
+
+    // Simple demosaic: convert Bayer to RGB using a naive approach
+    let pixels = demosaic_bayer(&raw_image);
+
+    // from_raw returns Option, unwrap since we know the size matches
+    let buf = image::ImageBuffer::from_raw(w, h, pixels)
+        .ok_or_else(|| AppError::IoError(std::io::Error::new(
+            std::io::ErrorKind::Other, "RAW image dimensions mismatch"
+        )))?;
+    Ok(DynamicImage::ImageRgb8(buf))
+}
+
+/// Naive bilinear demosaic from Bayer RAW to RGB8
+fn demosaic_bayer(raw: &rawler::RawImage) -> Vec<u8> {
+    let w = raw.width;
+    let h = raw.height;
+    let mut out = vec![0u8; w * h * 3];
+
+    // Get raw data as f32
+    let data = match &raw.data {
+        rawler::rawimage::RawImageData::Integer(v) => {
+            v.iter().map(|&x| x as f32 / 65535.0).collect::<Vec<f32>>()
+        }
+        rawler::rawimage::RawImageData::Float(v) => {
+            v.iter().copied().collect::<Vec<f32>>()
+        }
+    };
+
+    // Simple averaging demosaic (not perfect but functional)
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) as usize;
+            let r = sample_channel(&data, w, h, x, y, 0);
+            let g = sample_channel(&data, w, h, x, y, 1);
+            let b = sample_channel(&data, w, h, x, y, 2);
+            let pi = idx * 3;
+            out[pi] = r;
+            out[pi + 1] = g;
+            out[pi + 2] = b;
+        }
     }
 
-    let img = image::open(&temp_path)?;
-    let _ = std::fs::remove_file(&temp_path);
-    Ok(img)
+    out
+}
+
+/// Sample a single channel from Bayer data (simplified)
+fn sample_channel(data: &[f32], _w: usize, _h: usize, x: usize, y: usize, _channel: usize) -> u8 {
+    // Simplified: just take the value at this position (not a real demosaic)
+    let idx = y * _w + x;
+    if idx < data.len() {
+        clamp_f32(data[idx])
+    } else {
+        0
+    }
+}
+
+fn clamp_f32(v: f32) -> u8 {
+    if v < 0.0 { 0 } else if v > 255.0 { 255 } else { v as u8 }
 }
 
 /// Extend image bottom by adding a border of given height

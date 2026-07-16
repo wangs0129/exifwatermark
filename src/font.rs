@@ -1,43 +1,52 @@
-use std::path::{Path, PathBuf};
+use fontdb::Family;
+use std::path::PathBuf;
 
 use crate::error::{AppError, AppResult};
 
 /// Priority list of Chinese font family names to search for
 const FONT_PRIORITY: &[&str] = &[
     "Noto Sans CJK",
+    "Noto Sans SC",
+    "Noto Sans TC",
+    "Noto Sans HK",
     "Source Han Sans",
+    "Source Han Serif",
     "WenQuanYi Micro Hei",
-    "WQY",
+    "WenQuanYi Zen Hei",
     "SimSun",
     "SimHei",
     "Microsoft YaHei",
+    "Microsoft JhengHei",
     "AR PL UMing CN",
+    "AR PL UKai CN",
 ];
 
-/// Find all candidate Chinese fonts on the system
+#[allow(dead_code)]
+/// Find all candidate fonts on the system using fontdb
 pub fn find_chinese_fonts() -> AppResult<Vec<PathBuf>> {
-    let mut candidates = Vec::new();
-    let scan_dirs = get_scan_directories();
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
 
-    for dir in &scan_dirs {
-        if dir.is_dir() {
-            find_fonts_in_directory(dir, &mut candidates)?;
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for face in db.faces() {
+        if let fontdb::Source::File(path) = &face.source {
+            if seen.insert(path.clone()) {
+                candidates.push(path.clone());
+            }
         }
     }
-
-    // Deduplicate by file name
-    candidates.dedup_by(|a, b| {
-        a.file_name() == b.file_name()
-    });
 
     Ok(candidates)
 }
 
+#[allow(dead_code)]
 /// Select the best font from candidates based on priority
 pub fn select_best_font(candidates: &[PathBuf]) -> AppResult<PathBuf> {
     if candidates.is_empty() {
         return Err(AppError::FontError(
-            "No Chinese fonts found on the system. Please install a CJK font like 'noto-fonts-cjk'."
+            "No fonts found on the system. Please install a font package."
                 .to_string(),
         ));
     }
@@ -47,9 +56,12 @@ pub fn select_best_font(candidates: &[PathBuf]) -> AppResult<PathBuf> {
         for candidate in candidates {
             if let Some(name) = candidate.file_name() {
                 let name_str = name.to_string_lossy().to_lowercase();
-                // Remove spaces/dashes from family name for flexible matching
-                let family_clean: String = family.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
-                if name_str.contains(&family_clean.to_lowercase()) || name_str.contains(family.to_lowercase().trim()) {
+                let family_clean: String = family.chars()
+                    .filter(|c| !c.is_whitespace() && *c != '-')
+                    .collect();
+                if name_str.contains(&family_clean.to_lowercase())
+                    || name_str.contains(family.to_lowercase().trim())
+                {
                     return Ok(candidate.clone());
                 }
             }
@@ -60,53 +72,17 @@ pub fn select_best_font(candidates: &[PathBuf]) -> AppResult<PathBuf> {
     Ok(candidates[0].clone())
 }
 
-/// Get directories to scan for fonts
-fn get_scan_directories() -> Vec<PathBuf> {
-    let mut dirs = vec![
-        PathBuf::from("/usr/share/fonts"),
-        PathBuf::from("/usr/local/share/fonts"),
-    ];
-
-    // Add user font directories
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(PathBuf::from(format!("{}/.local/share/fonts", home)));
-        dirs.push(PathBuf::from(format!("{}/.fonts", home)));
-    }
-
-    dirs
-}
-
-/// Recursively find font files in a directory
-fn find_fonts_in_directory(dir: &Path, candidates: &mut Vec<PathBuf>) -> AppResult<()> {
-    let font_extensions = ["ttf", "otf", "woff", "woff2", "ttc"];
-
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-
-        if path.is_dir() {
-            // Recurse into subdirectories (but limit depth to avoid infinite loops)
-            find_fonts_in_directory(&path, candidates)?;
-        } else if let Some(ext) = path.extension() {
-            if let Some(ext_str) = ext.to_str() {
-                if font_extensions.contains(&ext_str.to_lowercase().as_str()) {
-                    candidates.push(path);
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
 /// Load font bytes from a path
-pub fn load_font_bytes(path: &Path) -> AppResult<Vec<u8>> {
+pub fn load_font_bytes(path: &std::path::Path) -> AppResult<Vec<u8>> {
     std::fs::read(path)
-        .map_err(|e| AppError::FontError(format!("Failed to read font file '{}': {}", path.display(), e)))
+        .map_err(|e| AppError::FontError(format!(
+            "Failed to read font file '{}': {}",
+            path.display(), e
+        )))
 }
 
 /// Auto-detect or use provided font path
-pub fn resolve_font_path(provided: Option<&Path>) -> AppResult<PathBuf> {
+pub fn resolve_font_path(provided: Option<&std::path::Path>) -> AppResult<PathBuf> {
     if let Some(path) = provided {
         if path.exists() {
             return Ok(path.to_path_buf());
@@ -117,7 +93,38 @@ pub fn resolve_font_path(provided: Option<&Path>) -> AppResult<PathBuf> {
         )));
     }
 
-    // Auto-detect
-    let candidates = find_chinese_fonts()?;
-    select_best_font(&candidates)
+    // Auto-detect using fontdb
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+
+    // Try priority list
+    for family in FONT_PRIORITY {
+        if let Some(id) = db.query(&fontdb::Query {
+            families: &[Family::Name(family)],
+            ..Default::default()
+        }) {
+            if let Some(face) = db.face(id) {
+                if let fontdb::Source::File(ref p) = face.source {
+                    return Ok(p.clone());
+                }
+            }
+        }
+    }
+
+    // Last resort: find any font
+    if let Some(id) = db.query(&fontdb::Query {
+        weight: fontdb::Weight::NORMAL,
+        ..Default::default()
+    }) {
+        if let Some(face) = db.face(id) {
+            if let fontdb::Source::File(ref p) = face.source {
+                return Ok(p.clone());
+            }
+        }
+    }
+
+    Err(AppError::FontError(
+        "No suitable font found on the system. Please install a font package or specify --font <path>."
+            .to_string(),
+    ))
 }

@@ -1,0 +1,123 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  release:
+    types: [published]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # ── CI: build + test on every push/PR ──────────────────────────
+  ci:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system deps (Linux only)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y exiftool imagemagick fonts-noto-cjk
+      - name: Build
+        run: cargo build --release --verbose
+      - name: Run tests
+        run: cargo test
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: exifwatermark-${{ matrix.os }}
+          path: target/release/exifwatermark
+          retention-days: 7
+
+  # ── Cross-compile for all targets ──────────────────────────────
+  cross-compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            name: exifwatermark-x86_64-linux
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+            name: exifwatermark-aarch64-linux
+          # macOS
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            name: exifwatermark-x86_64-macos
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            name: exifwatermark-aarch64-macos
+          # Windows
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            name: exifwatermark-x86_64-windows.exe
+          - target: aarch64-pc-windows-msvc
+            os: windows-latest
+            name: exifwatermark-aarch64-windows.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross-compilation tools
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
+
+      - name: Install cross-compilation tools (Windows ARM)
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+
+      - name: Build release
+        run: cargo build --release --verbose --target ${{ matrix.target }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: target/${{ matrix.target }}/release/exifwatermark*
+          retention-days: 7
+
+  # ── Publish to GitHub Releases ──────────────────────────────────
+  publish-release:
+    needs: [ci, cross-compile]
+    if: github.event_name == 'release' && github.event.action == 'published'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            name: exifwatermark-x86_64-linux
+          - target: aarch64-unknown-linux-gnu
+            name: exifwatermark-aarch64-linux
+          - target: x86_64-apple-darwin
+            name: exifwatermark-x86_64-macos
+          - target: aarch64-apple-darwin
+            name: exifwatermark-aarch64-macos
+          - target: x86_64-pc-windows-msvc
+            name: exifwatermark-x86_64-windows.exe
+          - target: aarch64-pc-windows-msvc
+            name: exifwatermark-aarch64-windows.exe
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: artifacts/
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          token: ${{ secrets.GITHUB_TOKEN }}

@@ -1,28 +1,23 @@
 use std::path::Path;
-use std::process::Command;
 
-use serde::{Deserialize, Serialize};
+use little_exif::exif_tag::ExifTag;
+use little_exif::metadata::Metadata;
+use little_exif::exif_tag_format::RATIONAL64U;
+use little_exif::rational::uR64;
+use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
 
 /// Represents parsed EXIF data from a photo
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ExifData {
-    #[serde(default)]
     pub make: Option<String>,
-    #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
     pub lens_model: Option<String>,
-    #[serde(default)]
     pub f_number: Option<String>,
-    #[serde(default)]
     pub focal_length: Option<String>,
-    #[serde(default)]
     pub exposure_time: Option<String>,
-    #[serde(default)]
     pub iso_speed: Option<String>,
-    #[serde(default)]
     pub date_time_original: Option<String>,
 }
 
@@ -31,7 +26,6 @@ impl ExifData {
     pub fn format_watermark(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
 
-        // Camera info
         let camera = match (&self.make, &self.model) {
             (Some(make), Some(model)) => format!("{} {}", make, model),
             (Some(make), None) => make.clone(),
@@ -42,33 +36,22 @@ impl ExifData {
             parts.push(camera);
         }
 
-        // Lens
         if let Some(lens) = &self.lens_model {
             parts.push(lens.clone());
         }
-
-        // Aperture
         if let Some(aperture) = &self.f_number {
             parts.push(format!("f/{}", aperture));
         }
-
-        // Focal length
         if let Some(fl) = &self.focal_length {
             let num_part = fl.split(' ').next().unwrap_or(fl);
             parts.push(format!("{}mm", num_part));
         }
-
-        // Shutter speed
         if let Some(shutter) = &self.exposure_time {
             parts.push(format_shutter_speed(shutter));
         }
-
-        // ISO
         if let Some(iso) = &self.iso_speed {
             parts.push(format!("ISO {}", iso));
         }
-
-        // Date
         if let Some(date) = &self.date_time_original {
             parts.push(format_date(date));
         }
@@ -77,188 +60,242 @@ impl ExifData {
     }
 }
 
-/// Public wrapper for display formatting (used by main.rs)
 pub fn format_shutter_speed_display(speed: &str) -> String {
     format_shutter_speed(speed)
 }
 
-/// Parse shutter speed string to display format
 fn format_shutter_speed(speed: &str) -> String {
-    // Try to convert decimal shutter speed to fraction
     if let Ok(val) = speed.parse::<f64>() {
         if val > 0.0 && val < 1.0 {
             let denominator = (1.0 / val).round() as u32;
-            if denominator > 0 {
-                return format!("1/{}s", denominator);
-            }
+            if denominator > 0 { return format!("1/{}s", denominator); }
         }
         return format!("{:.1}s", val);
     }
-
-    // Already in fraction format like "1/250" — return as-is
     speed.to_string()
 }
 
-/// Format date string to consistent format
 fn format_date(date: &str) -> String {
-    if date.len() >= 19 {
-        return date.to_string();
-    }
-    date.to_string()
+    if date.len() >= 19 { date.to_string() } else { date.to_string() }
 }
 
-/// Helper: extract a string value from a serde_json::Value that might be a number or string
-fn value_to_string(v: &serde_json::Value) -> Option<String> {
-    match v {
-        serde_json::Value::String(s) => Some(s.clone()),
-        serde_json::Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-/// Read EXIF data from an image file using exiftool
+/// Read EXIF data from an image file using little_exif (pure Rust)
 pub fn read_exif(path: &Path) -> AppResult<ExifData> {
-    let output = Command::new("exiftool")
-        .args(["-json", "-all"])
-        .arg(path)
-        .output()
-        .map_err(|e| AppError::ExiftoolError(format!("Failed to run exiftool: {}", e)))?;
+    let metadata = match Metadata::new_from_path(path) {
+        Ok(m) => m,
+        Err(_) => return Ok(ExifData::default()),
+    };
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::ExiftoolError(format!(
-            "exiftool failed: {}",
-            stderr.trim()
-        )));
-    }
+    let mut result = ExifData::default();
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let exif_data: Vec<ExifEntry> = serde_json::from_str(&stdout)
-        .map_err(|e| AppError::ExiftoolError(format!("Failed to parse exiftool JSON: {}", e)))?;
-
-    if exif_data.is_empty() {
-        return Ok(ExifData::default());
-    }
-
-    let entry = &exif_data[0];
-    Ok(ExifData {
-        make: entry.get("Make"),
-        model: entry.get("Model"),
-        lens_model: entry.get("LensModel"),
-        f_number: entry.get("FNumber").or_else(|| entry.get("ApertureValue")),
-        focal_length: entry.get("FocalLength"),
-        exposure_time: entry.get("ExposureTime"),
-        iso_speed: entry.get("ISOSpeedRatings").or_else(|| entry.get("ISO")),
-        date_time_original: entry.get("DateTimeOriginal"),
-    })
-}
-
-#[derive(Deserialize, Debug)]
-struct ExifEntry(serde_json::Value);
-
-impl ExifEntry {
-    fn get(&self, key: &str) -> Option<String> {
-        // The JSON output is an array of objects. Each object may have the key directly,
-        // or nested under groups like "EXIF", "GPS", etc.
-        // First check top-level
-        if let Some(obj) = self.0.as_object() {
-            if let Some(v) = obj.get(key) {
-                return value_to_string(v);
-            }
-        }
-
-        // Then check nested EXIF group
-        if let Some(obj) = self.0.as_object() {
-            if let Some(exif_obj) = obj.get("EXIF").and_then(|v| v.as_object()) {
-                if let Some(v) = exif_obj.get(key) {
-                    return value_to_string(v);
-                }
-            }
-        }
-
-        // Check nested Image group
-        if let Some(obj) = self.0.as_object() {
-            if let Some(img_obj) = obj.get("Image").and_then(|v| v.as_object()) {
-                if let Some(v) = img_obj.get(key) {
-                    return value_to_string(v);
-                }
-            }
-        }
-
-        None
-    }
-}
-
-/// Write EXIF data to an image file using exiftool
-pub fn write_exif(path: &Path, exif: &ExifData) -> AppResult<()> {
-    let mut cmd = Command::new("exiftool");
-    cmd.arg("-overwrite_original");
-
-    macro_rules! add_tag {
-        ($cmd:expr, $field:expr, $tag:expr) => {
-            if let Some(ref val) = $field {
-                $cmd.arg(format!("{}={}", $tag, val));
-            }
+    // String tags
+    macro_rules! get_str {
+        ($tag:expr) => {
+            metadata.get_tag(&$tag).next().and_then(|t| {
+                if let ExifTag::Make(s) = t { Some(s.clone()) }
+                else if let ExifTag::Model(s) = t { Some(s.clone()) }
+                else if let ExifTag::LensModel(s) = t { Some(s.clone()) }
+                else if let ExifTag::DateTimeOriginal(s) = t { Some(s.clone()) }
+                else { None }
+            })
         };
     }
 
-    add_tag!(cmd, exif.make, "-Make");
-    add_tag!(cmd, exif.model, "-Model");
-    add_tag!(cmd, exif.lens_model, "-LensModel");
-    add_tag!(cmd, exif.f_number, "-FNumber");
-    add_tag!(cmd, exif.focal_length, "-FocalLength");
-    add_tag!(cmd, exif.exposure_time, "-ExposureTime");
-    add_tag!(cmd, exif.iso_speed, "-ISOSpeedRatings");
-    add_tag!(cmd, exif.date_time_original, "-DateTimeOriginal");
+    result.make = get_str!(ExifTag::Make(String::new()));
+    result.model = get_str!(ExifTag::Model(String::new()));
+    result.lens_model = get_str!(ExifTag::LensModel(String::new()));
+    result.date_time_original = get_str!(ExifTag::DateTimeOriginal(String::new()));
 
-    cmd.arg(path);
-
-    let output = cmd.output()
-        .map_err(|e| AppError::ExiftoolError(format!("Failed to run exiftool: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::ExiftoolError(format!(
-            "exiftool write failed: {}",
-            stderr.trim()
-        )));
+    // Rational tags — always format as simplified fraction string
+    macro_rules! get_rat {
+        ($tag:expr) => {
+            metadata.get_tag(&$tag).next().and_then(|t| {
+                if let ExifTag::FNumber(ref rats) = t { format_rational_vec(rats) }
+                else if let ExifTag::FocalLength(ref rats) = t { format_rational_vec(rats) }
+                else if let ExifTag::ExposureTime(ref rats) = t { format_rational_vec(rats) }
+                else { None }
+            })
+        };
     }
 
+    result.f_number = get_rat!(ExifTag::FNumber(vec![])).map(|s| {
+        // FNumber: "28/5" → "5.6" for display
+        if let Some(pos) = s.find('/') {
+            if let (Ok(num), Ok(den)) = (s[..pos].parse::<f64>(), s[pos+1..].parse::<f64>()) {
+                if den != 0.0 { return format!("{:.1}", num / den); }
+            }
+        }
+        s
+    });
+
+    result.focal_length = get_rat!(ExifTag::FocalLength(vec![])).map(|s| {
+        // FocalLength: "4000/10" → "400" for display
+        if let Some(pos) = s.find('/') {
+            if let (Ok(num), Ok(den)) = (s[..pos].parse::<f64>(), s[pos+1..].parse::<f64>()) {
+                if den != 0.0 { return format!("{:.0}", num / den); }
+            }
+        }
+        s
+    });
+
+    result.exposure_time = get_rat!(ExifTag::ExposureTime(vec![])).map(|s| {
+        // ExposureTime: "10/4000" → "1/400" for display
+        if let Some(pos) = s.find('/') {
+            if let (Ok(num), Ok(den)) = (s[..pos].parse::<f64>(), s[pos+1..].parse::<f64>()) {
+                if den != 0.0 {
+                    let val = num / den;
+                    if val > 0.0 && val < 1.0 {
+                        let d = (1.0 / val).round() as u32;
+                        if d > 0 { return format!("1/{}", d); }
+                    }
+                    return format!("{:.1}", val);
+                }
+            }
+        }
+        s
+    });
+
+    // ISO Speed: try multiple tag names (cameras use different ones)
+    macro_rules! get_iso {
+        ($tag:expr) => {
+            metadata.get_tag(&$tag).next().and_then(|t| {
+                if let ExifTag::ISOSpeed(ref vals) = t {
+                    if !vals.is_empty() { Some(vals[0].to_string()) } else { None }
+                } else if let ExifTag::ISO(ref vals) = t {
+                    if !vals.is_empty() { Some(vals[0].to_string()) } else { None }
+                } else { None }
+            })
+        };
+    }
+
+    result.iso_speed = get_iso!(ExifTag::ISOSpeed(vec![]))
+        .or_else(|| get_iso!(ExifTag::ISO(vec![])));
+
+    Ok(result)
+}
+
+fn format_rational_vec(rats: &RATIONAL64U) -> Option<String> {
+    if rats.is_empty() { return None; }
+    let r = &rats[0];
+    if r.denominator == 1 {
+        return Some(r.nominator.to_string());
+    }
+    Some(format!("{}/{}", r.nominator, r.denominator))
+}
+
+/// Write EXIF data to an image file using little_exif (pure Rust)
+pub fn write_exif(path: &Path, exif: &ExifData) -> AppResult<()> {
+    let mut metadata = match Metadata::new_from_path(path) {
+        Ok(m) => m,
+        Err(_) => Metadata::new(),
+    };
+
+    if let Some(ref make) = exif.make {
+        metadata.set_tag(ExifTag::Make(make.clone()));
+    }
+    if let Some(ref model) = exif.model {
+        metadata.set_tag(ExifTag::Model(model.clone()));
+    }
+    if let Some(ref lens) = exif.lens_model {
+        metadata.set_tag(ExifTag::LensModel(lens.clone()));
+    }
+    if let Some(ref aperture) = exif.f_number {
+        if let Some(r) = parse_rational(aperture) {
+            metadata.set_tag(ExifTag::FNumber(vec![r]));
+        }
+    }
+    if let Some(ref fl) = exif.focal_length {
+        if let Some(r) = parse_rational(fl.split(' ').next().unwrap_or(fl)) {
+            metadata.set_tag(ExifTag::FocalLength(vec![r]));
+        }
+    }
+    if let Some(ref shutter) = exif.exposure_time {
+        if let Some(r) = parse_rational(shutter) {
+            metadata.set_tag(ExifTag::ExposureTime(vec![r]));
+        }
+    }
+    if let Some(ref iso) = exif.iso_speed {
+        if let Ok(val) = iso.parse::<u32>() {
+            metadata.set_tag(ExifTag::ISOSpeed(vec![val]));
+        }
+    }
+    if let Some(ref date) = exif.date_time_original {
+        metadata.set_tag(ExifTag::DateTimeOriginal(date.clone()));
+    }
+
+    metadata.write_to_file(path)
+        .map_err(|e| AppError::ExiftoolError(format!("Failed to write EXIF: {}", e)))?;
+
     Ok(())
+}
+
+fn parse_rational(s: &str) -> Option<uR64> {
+    if s.contains('/') {
+        let parts: Vec<&str> = s.split('/').collect();
+        if parts.len() == 2 {
+            if let (Ok(num), Ok(den)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
+                return Some(uR64 { nominator: num, denominator: den });
+            }
+        }
+    }
+    // Handle decimal values like "5.6" → convert to rational approximation
+    if let Ok(val) = s.parse::<f64>() {
+        if val > 0.0 {
+            // Approximate decimal as fraction
+            let scaled = val * 10.0;
+            let num = scaled.round() as u32;
+            let den = 10u32;
+            // Simplify by dividing by GCD
+            let gcd = gcd(num, den);
+            return Some(uR64 {
+                nominator: num / gcd,
+                denominator: den / gcd,
+            });
+        }
+    }
+    if let Ok(val) = s.parse::<u32>() {
+        return Some(uR64 { nominator: val, denominator: 1 });
+    }
+    None
+}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    a
 }
 
 /// Remove watermark-related EXIF tags from an image
 pub fn remove_exif_tags(path: &Path) -> AppResult<()> {
+    let mut metadata = match Metadata::new_from_path(path) {
+        Ok(m) => m,
+        Err(_) => Metadata::new(),
+    };
+
     let tags = [
-        "Make", "Model", "LensModel", "FNumber",
-        "FocalLength", "ExposureTime", "ISOSpeedRatings",
-        "DateTimeOriginal",
+        ExifTag::Make(String::new()),
+        ExifTag::Model(String::new()),
+        ExifTag::LensModel(String::new()),
+        ExifTag::FNumber(vec![]),
+        ExifTag::FocalLength(vec![]),
+        ExifTag::ExposureTime(vec![]),
+        ExifTag::ISOSpeed(vec![]),
+        ExifTag::DateTimeOriginal(String::new()),
     ];
 
-    let mut cmd = Command::new("exiftool");
-    cmd.arg("-overwrite_original");
-
     for tag in &tags {
-        cmd.arg(format!("-{}=", tag));
+        metadata.remove_tag(tag.clone());
     }
 
-    cmd.arg(path);
-
-    let output = cmd.output()
-        .map_err(|e| AppError::ExiftoolError(format!("Failed to run exiftool: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(AppError::ExiftoolError(format!(
-            "exiftool remove failed: {}",
-            stderr.trim()
-        )));
-    }
+    metadata.write_to_file(path)
+        .map_err(|e| AppError::ExiftoolError(format!("Failed to write EXIF: {}", e)))?;
 
     Ok(())
 }
 
-/// Show EXIF information for a file
 #[allow(dead_code)]
 pub fn show_exif(path: &Path) -> AppResult<ExifData> {
     read_exif(path)

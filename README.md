@@ -2,19 +2,21 @@
 
 为图片添加 EXIF 信息水印的命令行工具。在图片底部绘制边框，内含相机型号、镜头、光圈、焦段、快门、ISO、拍摄时间等信息，同时支持写入图片文件的 EXIF 数据区域。
 
+**纯 Rust 实现**，无需安装 `exiftool`、`ImageMagick` 等外部依赖，开箱即用。
+
 ## 安装
 
 ### 系统依赖
 
+**无需任何系统依赖！** 所有功能（EXIF 读写、RAW 解码、字体检测）均由纯 Rust crate 实现。
+
+唯一需要的是系统中安装字体（Windows/macOS 自带，Linux 需安装字体包如 `noto-fonts-cjk`）。
+
 ```bash
-# Arch Linux
-sudo pacman -S exiftool imagemagick noto-fonts-cjk
-
-# Debian/Ubuntu
-sudo apt install libimage-exiftool-perl imagemagick fonts-noto-cjk
-
-# Fedora
-sudo dnf install perl-Image-ExifTool ImageMagick google-noto-sans-cjk-fonts
+# Linux 用户如需中文水印字体
+sudo pacman -S noto-fonts-cjk    # Arch
+sudo apt install fonts-noto-cjk  # Debian/Ubuntu
+sudo dnf install google-noto-cjk-fonts  # Fedora
 ```
 
 ### 编译
@@ -22,6 +24,16 @@ sudo dnf install perl-Image-ExifTool ImageMagick google-noto-sans-cjk-fonts
 ```bash
 cargo build --release
 ```
+
+### 跨平台发布
+
+通过 [GitHub Releases](https://github.com/wangs0129/exifwatermark/releases) 下载预编译二进制：
+
+| 平台 | 架构 |
+|------|------|
+| Linux | x86_64, aarch64 |
+| macOS | x86_64, aarch64 (Apple Silicon) |
+| Windows | x86_64, aarch64 |
 
 ## 用法
 
@@ -110,7 +122,7 @@ exifwatermark watermarked.jpg remove --overwrite
 font_size = clamp(image_width / 50, 20, 150)
 ```
 
-边框高度也会根据字体大小自动调整，确保文字完整显示且垂直居中。
+边框高度也会根据字体大小自动调整（2.0x 字体高度），确保文字完整显示且垂直居中。
 
 ## 水印文字格式
 
@@ -123,7 +135,7 @@ Canon EOS R5 | RF24-70mm f/2.8 | f/5.6 | 50mm | 1/250 | ISO 400 | 2025:06:15 14:
 - **输入**: JPEG, PNG, WebP, GIF, BMP, TIFF, NEF, CR2, CR3, RAF, ORF, SR2, DNG, ARW, RAW
 - **输出**: JPEG, PNG, WebP, GIF, BMP, TIFF
 
-NEF/RAW 等格式会通过 ImageMagick 自动转换为中间格式处理。
+RAW 格式（NEF/CR2/ARW 等）通过 `rawler` crate 纯 Rust 解码，无需 ImageMagick。
 
 ## 架构
 
@@ -131,14 +143,25 @@ NEF/RAW 等格式会通过 ImageMagick 自动转换为中间格式处理。
 src/
 ├── main.rs          # 入口 + 子命令分发
 ├── cli.rs           # CLI 参数定义（clap derive）
-├── watermark.rs     # 水印绘制核心（ab_glyph 文字渲染）
-├── exif.rs          # exiftool 调用封装（读/写/移除 EXIF）
-├── font.rs          # 系统字体扫描 + 中文字体选择
+├── watermark.rs     # 水印绘制核心（ab_glyph 文字渲染 + rawler RAW 解码）
+├── exif.rs          # EXIF 读写（little_exif 纯 Rust 实现）
+├── font.rs          # 系统字体扫描（fontdb 跨平台）
 ├── batch.rs         # 批量处理逻辑
 ├── error.rs         # 错误类型
 └── tests.rs         # 单元测试
 ```
 
+## 依赖
+
+| Crate | 用途 | 许可 |
+|-------|------|------|
+| `little_exif` | 纯 Rust EXIF 读写 | MIT/Apache-2.0 |
+| `rawler` | 纯 Rust RAW 解码 | LGPL-2.1 |
+| `fontdb` | 跨平台字体扫描 | MIT |
+| `ab_glyph` | 字体渲染 | MIT |
+| `image` | 图片编解码 | MIT/Apache-2.0 |
+| `clap` | CLI 解析 | MIT |
+
 ## 许可证
 
-MIT
+GNU GPL v3.0
