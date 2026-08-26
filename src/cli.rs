@@ -26,9 +26,17 @@ pub enum Commands {
 
 #[derive(Args, Debug, Clone)]
 pub struct AddArgs {
-    /// Border height in pixels (default: 40)
+    /// Bottom border height in pixels (default: 40)
     #[arg(short = 'H', long, default_value = "40")]
     pub border_height: u32,
+
+    /// Top border height in pixels (default: auto)
+    #[arg(long)]
+    pub border_top: Option<u32>,
+
+    /// Side border width in pixels (default: auto)
+    #[arg(long)]
+    pub border_side: Option<u32>,
 
     /// Font file path (auto-detect if not specified)
     #[arg(long)]
@@ -49,6 +57,10 @@ pub struct AddArgs {
     /// Border opacity 0.0-1.0 (default: 0.7)
     #[arg(long, default_value = "0.7")]
     pub opacity: f32,
+
+    /// Blur radius for frosted glass effect (default: 3)
+    #[arg(long, default_value = "3")]
+    pub blur_radius: u32,
 
     /// Output format: jpg, png, webp (default: same as input)
     #[arg(long)]

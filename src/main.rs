@@ -20,11 +20,14 @@ fn main() -> anyhow::Result<()> {
         // Default command: Add with default args
         Commands::Add(cli::AddArgs {
             border_height: 40,
+            border_top: None,
+            border_side: None,
             font: None,
             font_size: 12,
             color: "#000000".to_string(),
             text_color: "#ffffff".to_string(),
             opacity: 0.7,
+            blur_radius: 3,
             format: None,
             overwrite: false,
             exif: true,

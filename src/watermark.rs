@@ -10,7 +10,10 @@ use crate::font;
 
 /// Watermark options extracted from CLI args
 pub struct WatermarkOpts {
-    pub border_height: u32,
+    pub border_bottom: u32,
+    pub border_top: Option<u32>,
+    pub border_left: u32,
+    pub border_right: u32,
     pub font_path: std::path::PathBuf,
     pub font_size: u32,
     #[allow(dead_code)]
@@ -18,6 +21,7 @@ pub struct WatermarkOpts {
     pub text_color: Rgba<u8>,
     #[allow(dead_code)]
     pub opacity: f32,
+    pub blur_radius: u32,
 }
 
 impl WatermarkOpts {
@@ -58,13 +62,21 @@ impl WatermarkOpts {
         let bg_color = Self::parse_hex_color(&args.color)?;
         let text_color = Self::parse_hex_color(&args.text_color)?;
 
+        let border_bottom = args.border_height;
+        let border_top = args.border_top;
+        let border_side = args.border_side.unwrap_or((border_bottom as f32 * 0.08).round().max(10.0) as u32);
+
         Ok(WatermarkOpts {
-            border_height: args.border_height,
+            border_bottom,
+            border_top,
+            border_left: border_side,
+            border_right: border_side,
             font_path,
             font_size: args.font_size,
             bg_color,
             text_color,
             opacity: args.opacity,
+            blur_radius: args.blur_radius,
         })
     }
 }
@@ -79,12 +91,11 @@ pub fn add_watermark(input: &Path, output: &Path, args: &AddArgs) -> AppResult<(
     // 2. Read EXIF data
     let exif = crate::exif::read_exif(input)?;
 
-    // 3. Compute effective font size and border height
-    let (effective_font_size, effective_border_height) =
-        compute_effective_sizes(&img, &opts, &exif)?;
+    // 3. Compute effective font size and border heights
+    let (effective_font_size, borders) = compute_effective_sizes(&img, &opts, &exif)?;
 
-    // 4. Extend image bottom with border
-    let mut watermarked = extend_bottom(&img, effective_border_height)?;
+    // 4. Apply frosted glass borders
+    let mut watermarked = apply_frosted_borders(&img, &borders, opts.blur_radius)?;
 
     // 5. Render watermark text
     render_watermark_text(
@@ -92,7 +103,7 @@ pub fn add_watermark(input: &Path, output: &Path, args: &AddArgs) -> AppResult<(
         &opts.font_path,
         effective_font_size,
         &exif,
-        effective_border_height,
+        &borders,
         &opts.text_color,
     )?;
 
@@ -203,31 +214,167 @@ fn clamp_f32(v: f32) -> u8 {
     if v < 0.0 { 0 } else if v > 255.0 { 255 } else { v as u8 }
 }
 
-/// Extend image bottom by adding a border of given height
-fn extend_bottom(img: &DynamicImage, height: u32) -> AppResult<DynamicImage> {
+#[derive(Debug, Clone)]
+pub struct BorderSizes {
+    pub top: u32,
+    pub bottom: u32,
+    pub left: u32,
+    pub right: u32,
+}
+
+/// Apply frosted glass effect to borders
+fn apply_frosted_borders(
+    img: &DynamicImage,
+    borders: &BorderSizes,
+    blur_radius: u32,
+) -> AppResult<DynamicImage> {
     use image::{GenericImageView, GenericImage};
 
     let (w, h) = img.dimensions();
-    let new_h = h + height;
+    let new_w = w + borders.left + borders.right;
+    let new_h = h + borders.top + borders.bottom;
 
-    let mut extended = ImageBuffer::new(w, new_h);
-    let _ = extended.copy_from(&img.to_rgba8(), 0, 0);
+    let mut buf = ImageBuffer::new(new_w, new_h);
 
-    Ok(DynamicImage::ImageRgba8(extended))
+    // If no blur, use solid color
+    if blur_radius == 0 {
+        let frost_color = Rgba([30, 35, 45, 200]);
+        for y in 0..borders.top {
+            for x in 0..new_w {
+                buf.put_pixel(x, y, frost_color);
+            }
+        }
+        for y in (new_h - borders.bottom)..new_h {
+            for x in 0..new_w {
+                buf.put_pixel(x, y, frost_color);
+            }
+        }
+        for y in borders.top..(new_h - borders.bottom) {
+            for x in 0..borders.left {
+                buf.put_pixel(x, y, frost_color);
+            }
+        }
+        for y in borders.top..(new_h - borders.bottom) {
+            for x in (new_w - borders.right)..new_w {
+                buf.put_pixel(x, y, frost_color);
+            }
+        }
+    } else {
+        // Copy original image
+        for y in 0..h {
+            for x in 0..w {
+                let color = img.get_pixel(x, y);
+                buf.put_pixel(x + borders.left, y + borders.top, color);
+            }
+        }
+
+        // Pre-compute blur regions to minimize redundant operations
+        let mut top_blur = None;
+        let mut bottom_blur = None;
+        let mut left_blur = None;
+        let mut right_blur = None;
+
+        // Top border: blur top portion
+        if borders.top > 0 {
+            let blur_h = (borders.top as f32 * 1.5).max(blur_radius as f32 * 2.0) as u32;
+            let cropped = img.clone().crop(0, 0, w, blur_h.min(h));
+            top_blur = Some((image::imageops::blur(&cropped, blur_radius as f32), blur_h));
+        }
+
+        // Bottom border: blur bottom portion
+        if borders.bottom > 0 {
+            let blur_h = (borders.bottom as f32 * 1.5).max(blur_radius as f32 * 2.0) as u32;
+            let start_y = h.saturating_sub(blur_h);
+            let cropped = img.clone().crop(0, start_y, w, blur_h.min(h.saturating_sub(start_y)));
+            bottom_blur = Some((image::imageops::blur(&cropped, blur_radius as f32), blur_h));
+        }
+
+        // Left border: blur left portion
+        if borders.left > 0 {
+            let blur_w = (borders.left as f32 * 1.5).max(blur_radius as f32 * 2.0) as u32;
+            let cropped = img.clone().crop(0, 0, blur_w.min(w), h);
+            left_blur = Some((image::imageops::blur(&cropped, blur_radius as f32), blur_w));
+        }
+
+        // Right border: blur right portion
+        if borders.right > 0 {
+            let blur_w = (borders.right as f32 * 1.5).max(blur_radius as f32 * 2.0) as u32;
+            let start_x = w.saturating_sub(blur_w);
+            let cropped = img.clone().crop(start_x, 0, blur_w.min(w.saturating_sub(start_x)), h);
+            right_blur = Some((image::imageops::blur(&cropped, blur_radius as f32), blur_w));
+        }
+
+        // Render top border
+        if let Some((blurred, blur_h)) = top_blur {
+            for y in 0..borders.top {
+                for x in 0..new_w {
+                    let src_y = ((y as f32 / borders.top as f32) * blur_h as f32)
+                        .min(blur_h as f32 - 1.0) as u32;
+                    let color = blurred.get_pixel(x % w, src_y);
+                    buf.put_pixel(x, y, *color);
+                }
+            }
+        }
+
+        // Render bottom border
+        if let Some((blurred, blur_h)) = bottom_blur {
+            for y in (new_h - borders.bottom)..new_h {
+                for x in 0..new_w {
+                    let offset = new_h - y;
+                    let src_y = ((offset as f32 / borders.bottom as f32) * blur_h as f32)
+                        .min(blur_h as f32 - 1.0) as u32;
+                    let color = blurred.get_pixel(x % w, blur_h - 1 - src_y);
+                    buf.put_pixel(x, y, *color);
+                }
+            }
+        }
+
+        // Render left border
+        if let Some((blurred, blur_w)) = left_blur {
+            for y in borders.top..(new_h - borders.bottom) {
+                for x in 0..borders.left {
+                    let src_x = ((x as f32 / borders.left as f32) * blur_w as f32)
+                        .min(blur_w as f32 - 1.0) as u32;
+                    let color = blurred.get_pixel(src_x, y - borders.top);
+                    buf.put_pixel(x, y, *color);
+                }
+            }
+        }
+
+        // Render right border
+        if let Some((blurred, blur_w)) = right_blur {
+            for y in borders.top..(new_h - borders.bottom) {
+                for x in (new_w - borders.right)..new_w {
+                    let offset = new_w - x;
+                    let src_x = ((offset as f32 / borders.right as f32) * blur_w as f32)
+                        .min(blur_w as f32 - 1.0) as u32;
+                    let color = blurred.get_pixel(blur_w - 1 - src_x, y - borders.top);
+                    buf.put_pixel(x, y, *color);
+                }
+            }
+        }
+    }
+
+    Ok(DynamicImage::ImageRgba8(buf))
 }
 
-/// Compute effective font size and border height based on image dimensions
+/// Compute effective font size and border sizes based on image dimensions
 fn compute_effective_sizes(
     img: &DynamicImage,
     opts: &WatermarkOpts,
     exif: &ExifData,
-) -> AppResult<(u32, u32)> {
+) -> AppResult<(u32, BorderSizes)> {
     use image::GenericImageView;
     let (img_w, _) = img.dimensions();
 
     let text = exif.format_watermark();
     if text.is_empty() {
-        return Ok((opts.font_size, opts.border_height));
+        return Ok((opts.font_size, BorderSizes {
+            top: opts.border_top.unwrap_or(0),
+            bottom: opts.border_bottom,
+            left: opts.border_left,
+            right: opts.border_right,
+        }));
     }
 
     let font_bytes = font::load_font_bytes(&opts.font_path)?;
@@ -246,9 +393,11 @@ fn compute_effective_sizes(
     let scaled = font.as_scaled(scale);
     let text_height = scaled.height().abs() + scaled.line_gap();
     // Use 2.0x multiplier for comfortable padding above/below text
-    let effective_border_height = opts.border_height.max((text_height * 2.0).ceil() as u32);
+    let bottom = opts.border_bottom.max((text_height * 2.0).ceil() as u32);
+    let top = opts.border_top.unwrap_or((bottom as f32 * 0.15).round() as u32);
+    let side = opts.border_left.max((bottom as f32 * 0.08).round().max(10.0) as u32);
 
-    Ok((effective_font_size, effective_border_height))
+    Ok((effective_font_size, BorderSizes { top, bottom, left: side, right: side }))
 }
 
 /// Render watermark text onto the image border
@@ -257,7 +406,7 @@ fn render_watermark_text(
     font_path: &Path,
     font_size: u32,
     exif: &ExifData,
-    border_height: u32,
+    borders: &BorderSizes,
     text_color: &Rgba<u8>,
 ) -> AppResult<()> {
     let text = exif.format_watermark();
@@ -304,11 +453,11 @@ fn render_watermark_text(
     }
 
     let text_pixel_height = (max_py - min_py).max(1.0);
-    let border_top = img_h - border_height;
+    let border_top = img_h - borders.bottom;
     let border_top_f = border_top as f32;
 
     // Pass 2: position glyphs so their pixel bounds are centered in the border
-    let target_min_y = border_top_f + (border_height as f32 - text_pixel_height) / 2.0;
+    let target_min_y = border_top_f + (borders.bottom as f32 - text_pixel_height) / 2.0;
     let y_offset = target_min_y - min_py;
 
     cursor_x = start_x;
