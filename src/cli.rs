@@ -1,14 +1,24 @@
-use clap::{Parser, Subcommand, Args};
+use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
-/// exifwatermark - Add EXIF information watermark to images
+/// exifwatermark — EXIF frosted-glass watermark CLI
 #[derive(Parser, Debug)]
 #[command(name = "exifwatermark")]
-#[command(about = "Add EXIF information watermark to images")]
 #[command(version)]
+#[command(propagate_version = true)]
+#[command(arg_required_else_help = false)]
 pub struct Cli {
-    /// Input file or directory path
-    pub input: PathBuf,
+    /// Input image file or directory
+    #[arg(value_name = "INPUT")]
+    pub input: Option<PathBuf>,
+
+    /// List installed font families and exit
+    #[arg(long)]
+    pub list_fonts: bool,
+
+    /// UI language: en / zh (简体) / zh_TW·zh_HK (繁體) / fr / ru (+ region tags)
+    #[arg(short = 'L', long = "lang", visible_alias = "locale", value_name = "LANG")]
+    pub lang: Option<String>,
 
     #[command(subcommand)]
     pub command: Option<Commands>,
@@ -16,99 +26,115 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Add watermark to image(s)
+    /// Add frosted-glass EXIF watermark
     Add(AddArgs),
-    /// Remove watermark from image(s)
+    /// Remove bottom panel (crop) and optional EXIF tags
     Remove(RemoveArgs),
-    /// Show EXIF information of image(s)
+    /// Show EXIF fields for an image
     Show(ShowArgs),
 }
 
 #[derive(Args, Debug, Clone)]
 pub struct AddArgs {
-    /// Bottom border height in pixels (default: 40)
-    #[arg(short = 'H', long, default_value = "40")]
+    /// Panel height in px (0 = auto from font/image size)
+    #[arg(short = 'H', long, default_value = "0", value_name = "PX")]
     pub border_height: u32,
 
-    /// Top border height in pixels (default: auto)
-    #[arg(long)]
+    /// Top margin (legacy; usually leave unset)
+    #[arg(long, value_name = "PX")]
     pub border_top: Option<u32>,
 
-    /// Side border width in pixels (default: auto)
-    #[arg(long)]
+    /// Horizontal padding of the three zones (0 = auto)
+    #[arg(long, value_name = "PX")]
     pub border_side: Option<u32>,
 
-    /// Font file path (auto-detect if not specified)
-    #[arg(long)]
-    pub font: Option<PathBuf>,
+    /// Body font: file path or family name
+    #[arg(long, value_name = "PATH|FAMILY")]
+    pub font: Option<String>,
 
-    /// Font size in pixels (default: 12)
-    #[arg(long, default_value = "12")]
+    /// Center brand text font (path or family; default serif)
+    #[arg(long, value_name = "PATH|FAMILY")]
+    pub font_brand: Option<String>,
+
+    /// Body font size hint (≤16 ⇒ auto-scale with image width)
+    #[arg(long, default_value = "12", value_name = "PX")]
     pub font_size: u32,
 
-    /// Border background color in hex (default: #000000)
-    #[arg(long, default_value = "#000000")]
+    /// Center brand text size (default ~panel-relative)
+    #[arg(long, value_name = "PX")]
+    pub font_size_brand: Option<u32>,
+
+    /// Brand logo image (PNG/WebP). Else auto <Brand>.png in CWD
+    #[arg(long, value_name = "FILE")]
+    pub logo: Option<PathBuf>,
+
+    /// Recolor logo to --text-color (keep alpha)
+    #[arg(long, default_value_t = false)]
+    pub logo_tint: bool,
+
+    /// Reserved solid border color (hex)
+    #[arg(long, default_value = "#000000", value_name = "HEX")]
     pub color: String,
 
-    /// Text color in hex (default: #ffffff)
-    #[arg(long, default_value = "#ffffff")]
+    /// Watermark text color (hex)
+    #[arg(long, default_value = "#ffffff", value_name = "HEX")]
     pub text_color: String,
 
-    /// Border opacity 0.0-1.0 (default: 0.7)
-    #[arg(long, default_value = "0.7")]
+    /// Frosted wash strength 0.0–1.0
+    #[arg(long, default_value = "0.7", value_name = "0.0-1.0")]
     pub opacity: f32,
 
-    /// Blur radius for frosted glass effect (default: 3)
-    #[arg(long, default_value = "3")]
+    /// Frost blur multiplier (0 = no blur)
+    #[arg(long, default_value = "3", value_name = "N")]
     pub blur_radius: u32,
 
-    /// Output format: jpg, png, webp (default: same as input)
-    #[arg(long)]
+    /// Output format: jpg|png|webp (default: same as input)
+    #[arg(long, value_name = "EXT")]
     pub format: Option<String>,
 
-    /// Overwrite original file (default: create *_watermarked.ext)
+    /// Overwrite the input file instead of *_watermarked.*
     #[arg(long)]
     pub overwrite: bool,
 
-    /// Write EXIF data (default: enabled)
+    /// Copy/write EXIF onto the output
     #[arg(long, default_value = "true", action = clap::ArgAction::SetTrue)]
     pub exif: bool,
 
-    /// Process directories recursively
+    /// Recurse into subdirectories when INPUT is a directory
     #[arg(short, long)]
     pub recursive: bool,
 
-    /// Output file path (single file mode)
-    #[arg(short, long)]
+    /// Output path (single-file mode)
+    #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
 }
 
 #[derive(Args, Debug, Clone)]
 pub struct RemoveArgs {
-    /// Border height in pixels to remove (default: 40)
-    #[arg(short = 'H', long, default_value = "40")]
+    /// Pixels to crop from the bottom
+    #[arg(short = 'H', long, default_value = "40", value_name = "PX")]
     pub border_height: u32,
 
-    /// Remove EXIF data (default: enabled)
+    /// Also strip watermark-related EXIF tags
     #[arg(long, default_value = "true", action = clap::ArgAction::SetTrue)]
     pub exif: bool,
 
-    /// Overwrite original file
+    /// Overwrite input instead of writing *_cropped.*
     #[arg(long)]
     pub overwrite: bool,
 
-    /// Process directories recursively
+    /// Recurse when INPUT is a directory
     #[arg(short, long)]
     pub recursive: bool,
 }
 
 #[derive(Args, Debug, Clone)]
 pub struct ShowArgs {
-    /// Output in JSON format
+    /// Print EXIF as pretty JSON
     #[arg(long)]
     pub json: bool,
 
-    /// Show only specific field(s), comma-separated
-    #[arg(short, long)]
+    /// Comma-separated fields: make,model,lens,aperture,focal_length,shutter,iso,date
+    #[arg(short, long, value_name = "FIELDS")]
     pub field: Option<String>,
 }

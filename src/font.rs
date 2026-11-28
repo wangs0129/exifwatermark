@@ -1,10 +1,11 @@
-use fontdb::Family;
-use std::path::PathBuf;
+use fontdb::{Family, Query, Weight};
+use std::path::{Path, PathBuf};
 
 use crate::error::{AppError, AppResult};
 
 /// Priority list of Chinese font family names to search for
 const FONT_PRIORITY: &[&str] = &[
+    "Noto Sans CJK SC",
     "Noto Sans CJK",
     "Noto Sans SC",
     "Noto Sans TC",
@@ -13,6 +14,7 @@ const FONT_PRIORITY: &[&str] = &[
     "Source Han Serif",
     "WenQuanYi Micro Hei",
     "WenQuanYi Zen Hei",
+    "LXGW WenKai",
     "SimSun",
     "SimHei",
     "Microsoft YaHei",
@@ -21,99 +23,79 @@ const FONT_PRIORITY: &[&str] = &[
     "AR PL UKai CN",
 ];
 
-#[allow(dead_code)]
-/// Find all candidate fonts on the system using fontdb
-pub fn find_chinese_fonts() -> AppResult<Vec<PathBuf>> {
-    let mut db = fontdb::Database::new();
-    db.load_system_fonts();
-
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-
-    for face in db.faces() {
-        if let fontdb::Source::File(path) = &face.source {
-            if seen.insert(path.clone()) {
-                candidates.push(path.clone());
-            }
-        }
-    }
-
-    Ok(candidates)
-}
-
-#[allow(dead_code)]
-/// Select the best font from candidates based on priority
-pub fn select_best_font(candidates: &[PathBuf]) -> AppResult<PathBuf> {
-    if candidates.is_empty() {
-        return Err(AppError::FontError(
-            "No fonts found on the system. Please install a font package."
-                .to_string(),
-        ));
-    }
-
-    // Try to match against priority list
-    for family in FONT_PRIORITY {
-        for candidate in candidates {
-            if let Some(name) = candidate.file_name() {
-                let name_str = name.to_string_lossy().to_lowercase();
-                let family_clean: String = family.chars()
-                    .filter(|c| !c.is_whitespace() && *c != '-')
-                    .collect();
-                if name_str.contains(&family_clean.to_lowercase())
-                    || name_str.contains(family.to_lowercase().trim())
-                {
-                    return Ok(candidate.clone());
-                }
-            }
-        }
-    }
-
-    // Fallback: return first candidate
-    Ok(candidates[0].clone())
-}
+/// Serif-ish fallbacks for brand / logo text
+const BRAND_FONT_PRIORITY: &[&str] = &[
+    "Noto Serif CJK SC",
+    "Noto Serif CJK",
+    "Noto Serif",
+    "Source Han Serif",
+    "FreeSerif",
+    "DejaVu Serif",
+    "Times New Roman",
+    "Georgia",
+];
 
 /// Load font bytes from a path
-pub fn load_font_bytes(path: &std::path::Path) -> AppResult<Vec<u8>> {
-    std::fs::read(path)
-        .map_err(|e| AppError::FontError(format!(
+pub fn load_font_bytes(path: &Path) -> AppResult<Vec<u8>> {
+    std::fs::read(path).map_err(|e| {
+        AppError::FontError(format!(
             "Failed to read font file '{}': {}",
-            path.display(), e
-        )))
+            path.display(),
+            e
+        ))
+    })
 }
 
-/// Auto-detect or use provided font path
-pub fn resolve_font_path(provided: Option<&std::path::Path>) -> AppResult<PathBuf> {
-    if let Some(path) = provided {
-        if path.exists() {
+/// Resolve a font spec to a filesystem path.
+///
+/// `spec` may be:
+/// - a file path (`/usr/share/fonts/.../Foo.ttf`)
+/// - a font family name (`Noto Sans CJK SC`, `FreeSerif`)
+/// - `None` → auto-detect a CJK-capable body font
+pub fn resolve_font(spec: Option<&str>) -> AppResult<PathBuf> {
+    resolve_font_with_priority(spec, FONT_PRIORITY)
+}
+
+/// Resolve brand/logo font (prefers serif); falls back to body auto-detect.
+pub fn resolve_brand_font(spec: Option<&str>, body_fallback: &Path) -> AppResult<PathBuf> {
+    if let Some(s) = spec {
+        return resolve_font_with_priority(Some(s), BRAND_FONT_PRIORITY);
+    }
+    // Try serif auto-detect; otherwise reuse body font
+    match resolve_font_with_priority(None, BRAND_FONT_PRIORITY) {
+        Ok(p) => Ok(p),
+        Err(_) => Ok(body_fallback.to_path_buf()),
+    }
+}
+
+fn resolve_font_with_priority(spec: Option<&str>, priority: &[&str]) -> AppResult<PathBuf> {
+    if let Some(raw) = spec.map(str::trim).filter(|s| !s.is_empty()) {
+        let path = Path::new(raw);
+        if path.exists() && path.is_file() {
             return Ok(path.to_path_buf());
         }
-        return Err(AppError::FontError(format!(
-            "Specified font file does not exist: {}",
-            path.display()
-        )));
+        // Treat as family name
+        return lookup_family(raw).or_else(|_| {
+            Err(AppError::FontError(format!(
+                "Font not found as file or family name: '{}'. \
+                 Pass a .ttf/.otf path or a family like \"Noto Sans CJK SC\".",
+                raw
+            )))
+        });
     }
 
-    // Auto-detect using fontdb
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
 
-    // Try priority list
-    for family in FONT_PRIORITY {
-        if let Some(id) = db.query(&fontdb::Query {
-            families: &[Family::Name(family)],
-            ..Default::default()
-        }) {
-            if let Some(face) = db.face(id) {
-                if let fontdb::Source::File(ref p) = face.source {
-                    return Ok(p.clone());
-                }
-            }
+    for family in priority {
+        if let Some(path) = query_family(&db, family) {
+            return Ok(path);
         }
     }
 
-    // Last resort: find any font
-    if let Some(id) = db.query(&fontdb::Query {
-        weight: fontdb::Weight::NORMAL,
+    // Last resort: any regular face
+    if let Some(id) = db.query(&Query {
+        weight: Weight::NORMAL,
         ..Default::default()
     }) {
         if let Some(face) = db.face(id) {
@@ -124,7 +106,59 @@ pub fn resolve_font_path(provided: Option<&std::path::Path>) -> AppResult<PathBu
     }
 
     Err(AppError::FontError(
-        "No suitable font found on the system. Please install a font package or specify --font <path>."
-            .to_string(),
+        "No suitable font found. Install a font package or pass --font <path|family>.".to_string(),
     ))
+}
+
+fn lookup_family(name: &str) -> AppResult<PathBuf> {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+
+    if let Some(path) = query_family(&db, name) {
+        return Ok(path);
+    }
+
+    // Case-insensitive / substring match against installed families
+    let needle = name.to_lowercase();
+    for face in db.faces() {
+        for fam in &face.families {
+            if fam.0.to_lowercase() == needle || fam.0.to_lowercase().contains(&needle) {
+                if let fontdb::Source::File(ref p) = face.source {
+                    return Ok(p.clone());
+                }
+            }
+        }
+    }
+
+    Err(AppError::FontError(format!(
+        "Font family not found: {}",
+        name
+    )))
+}
+
+fn query_family(db: &fontdb::Database, family: &str) -> Option<PathBuf> {
+    let id = db.query(&Query {
+        families: &[Family::Name(family)],
+        weight: Weight::NORMAL,
+        ..Default::default()
+    })?;
+    let face = db.face(id)?;
+    match &face.source {
+        fontdb::Source::File(p) => Some(p.clone()),
+        _ => None,
+    }
+}
+
+/// List installed font families (for --list-fonts)
+pub fn list_font_families() -> AppResult<Vec<String>> {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+
+    let mut names = std::collections::BTreeSet::new();
+    for face in db.faces() {
+        for fam in &face.families {
+            names.insert(fam.0.clone());
+        }
+    }
+    Ok(names.into_iter().collect())
 }

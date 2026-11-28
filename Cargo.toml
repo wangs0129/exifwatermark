@@ -1,10 +1,10 @@
 [package]
 name = "exifwatermark"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 description = "Add EXIF information watermark to images — pure Rust, cross-platform"
 authors = ["wangs0129"]
-license = "MIT"
+license = "GPL-3.0-or-later"
 repository = "https://github.com/wangs0129/exifwatermark"
 keywords = ["exif", "watermark", "image", "photography"]
 categories = ["command-line-utilities", "image-processing"]
