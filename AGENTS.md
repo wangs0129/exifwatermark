@@ -104,6 +104,13 @@ Locale 解析（`src/i18n.rs`）：
 - 新增 clap 字段：在 `localize_args` 的 id 匹配表中登记
 - 不要重新引入 exiftool/magick 依赖（除非用户明确要求）
 - README / 本文件与代码行为保持一致
+- 水印核心走 `WatermarkOpts` + `add_watermark_with_opts`（无 clap）；CLI 只做参数适配。GUI 计划与 CLI 并存时复用同一入口，下一步再拆 `lib`/`bin`
+
+## GUI（计划中）
+
+- 与 CLI **并存**，共享 `watermark` / `exif` / `font` / `batch`
+- 尚未选型框架；动手前先 `src/lib.rs` 抽出库，`main` 变薄 bin
+- UI 设置应对齐 `WatermarkOpts`（opacity / blur / font / logo / …）
 
 ---
 

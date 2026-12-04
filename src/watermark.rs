@@ -1,19 +1,18 @@
 use std::path::Path;
 
 use ab_glyph::{point, Font, PxScale, ScaleFont};
-use image::{DynamicImage, ImageBuffer, Rgba};
+use image::{DynamicImage, Rgba};
 
 use crate::cli::AddArgs;
 use crate::error::{AppError, AppResult};
 use crate::exif::ExifData;
 use crate::font;
 
-/// Watermark options extracted from CLI args
+/// Watermark options extracted from CLI args (also the future GUI/lib entry shape).
 pub struct WatermarkOpts {
     pub border_bottom: u32,
-    pub border_top: Option<u32>,
-    pub border_left: u32,
-    pub border_right: u32,
+    /// Horizontal inset for the three zones (0 = auto from panel height)
+    pub border_side: u32,
     pub font_path: std::path::PathBuf,
     pub font_brand_path: std::path::PathBuf,
     pub font_size: u32,
@@ -21,10 +20,7 @@ pub struct WatermarkOpts {
     /// Explicit logo path from --logo (auto-resolve happens later with EXIF make)
     pub logo: Option<std::path::PathBuf>,
     pub logo_tint: bool,
-    #[allow(dead_code)]
-    pub bg_color: Rgba<u8>,
     pub text_color: Rgba<u8>,
-    #[allow(dead_code)]
     pub opacity: f32,
     pub blur_radius: u32,
 }
@@ -66,25 +62,20 @@ impl WatermarkOpts {
         let font_path = font::resolve_font(args.font.as_deref())?;
         let font_brand_path =
             font::resolve_brand_font(args.font_brand.as_deref(), &font_path)?;
-        let bg_color = Self::parse_hex_color(&args.color)?;
+        // `--color` is a legacy no-op (embedded frost ignores solid fill); still
+        // validate if present so bad hex fails early.
+        let _ = Self::parse_hex_color(&args.color)?;
         let text_color = Self::parse_hex_color(&args.text_color)?;
 
-        let border_bottom = args.border_height; // 0 = auto (resolved later)
-        let border_top = args.border_top;
-        let border_side = args.border_side.unwrap_or(0); // 0 = auto from bottom
-
         Ok(WatermarkOpts {
-            border_bottom,
-            border_top,
-            border_left: border_side,
-            border_right: border_side,
+            border_bottom: args.border_height, // 0 = auto (resolved later)
+            border_side: args.border_side.unwrap_or(0), // 0 = auto from bottom
             font_path,
             font_brand_path,
             font_size: args.font_size,
             font_size_brand: args.font_size_brand,
             logo: args.logo.clone(),
             logo_tint: args.logo_tint,
-            bg_color,
             text_color,
             opacity: args.opacity,
             blur_radius: args.blur_radius,
@@ -92,39 +83,35 @@ impl WatermarkOpts {
     }
 }
 
-/// Main function to add watermark to an image
+/// CLI entry: parse `AddArgs` then watermark.
 pub fn add_watermark(input: &Path, output: &Path, args: &AddArgs) -> AppResult<()> {
     let opts = WatermarkOpts::from_args(args)?;
+    add_watermark_with_opts(input, output, &opts, args.exif)
+}
 
-    // 1. Load the image
+/// Core pipeline used by CLI (and later GUI): opts are clap-free.
+pub fn add_watermark_with_opts(
+    input: &Path,
+    output: &Path,
+    opts: &WatermarkOpts,
+    write_exif: bool,
+) -> AppResult<()> {
     let img = load_image(input)?;
-
-    // 2. Read EXIF data
     let exif = crate::exif::read_exif(input)?;
+    let (effective_font_size, borders) = compute_effective_sizes(&img, opts, &exif)?;
 
-    // 3. Compute effective font size and border heights
-    let (effective_font_size, borders) = compute_effective_sizes(&img, &opts, &exif)?;
-
-    // 4. Apply frosted glass panel (embed within image, no size change)
     let mut watermarked = DynamicImage::ImageRgba8(img.to_rgba8());
-
-    // 5. Draw Sony-style frosted glass panel (full-width rectangle)
     draw_sony_panel(&mut watermarked, &borders, opts.blur_radius, opts.opacity)?;
-
-    // 6. Render watermark text in three-zone layout
     render_sony_watermark(
         &mut watermarked,
-        &opts,
+        opts,
         effective_font_size,
         &exif,
         &borders,
     )?;
-
-    // 6. Save the output image
     save_image(&watermarked, output)?;
 
-    // 7. Write EXIF data if requested
-    if args.exif {
+    if write_exif {
         crate::exif::write_exif(output, &exif)?;
     }
 
@@ -212,152 +199,11 @@ fn demosaic_bayer(raw: &rawler::RawImage) -> Vec<u8> {
     out
 }
 
-fn clamp_f32(v: f32) -> u8 {
-    if v < 0.0 { 0 } else if v > 255.0 { 255 } else { v as u8 }
-}
-
-#[derive(Debug, Clone)]
+/// Resolved panel geometry for the embedded bottom frost bar.
+#[derive(Debug, Clone, Copy)]
 pub struct BorderSizes {
-    pub top: u32,
     pub bottom: u32,
     pub left: u32,
-    pub right: u32,
-}
-
-/// Apply frosted glass effect to borders
-fn apply_frosted_borders(
-    img: &DynamicImage,
-    borders: &BorderSizes,
-    blur_radius: u32,
-) -> AppResult<DynamicImage> {
-    use image::{GenericImageView, GenericImage};
-
-    let (w, h) = img.dimensions();
-    let new_w = w + borders.left + borders.right;
-    let new_h = h + borders.top + borders.bottom;
-
-    let mut buf = ImageBuffer::new(new_w, new_h);
-
-    // If no blur, use solid color
-    if blur_radius == 0 {
-        let frost_color = Rgba([30, 35, 45, 200]);
-        for y in 0..borders.top {
-            for x in 0..new_w {
-                buf.put_pixel(x, y, frost_color);
-            }
-        }
-        for y in (new_h - borders.bottom)..new_h {
-            for x in 0..new_w {
-                buf.put_pixel(x, y, frost_color);
-            }
-        }
-        for y in borders.top..(new_h - borders.bottom) {
-            for x in 0..borders.left {
-                buf.put_pixel(x, y, frost_color);
-            }
-        }
-        for y in borders.top..(new_h - borders.bottom) {
-            for x in (new_w - borders.right)..new_w {
-                buf.put_pixel(x, y, frost_color);
-            }
-        }
-    } else {
-        // Copy original image
-        for y in 0..h {
-            for x in 0..w {
-                let color = img.get_pixel(x, y);
-                buf.put_pixel(x + borders.left, y + borders.top, color);
-            }
-        }
-
-        // Pre-compute blur regions to minimize redundant operations
-        let mut top_blur = None;
-        let mut bottom_blur = None;
-        let mut left_blur = None;
-        let mut right_blur = None;
-
-        // Top border: blur top portion
-        if borders.top > 0 {
-            let blur_h = (borders.top as f32 * 1.5).max(blur_radius as f32 * 2.0) as u32;
-            let cropped = img.clone().crop(0, 0, w, blur_h.min(h));
-            top_blur = Some((image::imageops::blur(&cropped, blur_radius as f32), blur_h));
-        }
-
-        // Bottom border: blur bottom portion
-        if borders.bottom > 0 {
-            let blur_h = (borders.bottom as f32 * 1.5).max(blur_radius as f32 * 2.0) as u32;
-            let start_y = h.saturating_sub(blur_h);
-            let cropped = img.clone().crop(0, start_y, w, blur_h.min(h.saturating_sub(start_y)));
-            bottom_blur = Some((image::imageops::blur(&cropped, blur_radius as f32), blur_h));
-        }
-
-        // Left border: blur left portion
-        if borders.left > 0 {
-            let blur_w = (borders.left as f32 * 1.5).max(blur_radius as f32 * 2.0) as u32;
-            let cropped = img.clone().crop(0, 0, blur_w.min(w), h);
-            left_blur = Some((image::imageops::blur(&cropped, blur_radius as f32), blur_w));
-        }
-
-        // Right border: blur right portion
-        if borders.right > 0 {
-            let blur_w = (borders.right as f32 * 1.5).max(blur_radius as f32 * 2.0) as u32;
-            let start_x = w.saturating_sub(blur_w);
-            let cropped = img.clone().crop(start_x, 0, blur_w.min(w.saturating_sub(start_x)), h);
-            right_blur = Some((image::imageops::blur(&cropped, blur_radius as f32), blur_w));
-        }
-
-        // Render top border
-        if let Some((blurred, blur_h)) = top_blur {
-            for y in 0..borders.top {
-                for x in 0..new_w {
-                    let src_y = ((y as f32 / borders.top as f32) * blur_h as f32)
-                        .min(blur_h as f32 - 1.0) as u32;
-                    let color = blurred.get_pixel(x % w, src_y);
-                    buf.put_pixel(x, y, *color);
-                }
-            }
-        }
-
-        // Render bottom border
-        if let Some((blurred, blur_h)) = bottom_blur {
-            for y in (new_h - borders.bottom)..new_h {
-                for x in 0..new_w {
-                    let offset = new_h - y;
-                    let src_y = ((offset as f32 / borders.bottom as f32) * blur_h as f32)
-                        .min(blur_h as f32 - 1.0) as u32;
-                    let color = blurred.get_pixel(x % w, blur_h - 1 - src_y);
-                    buf.put_pixel(x, y, *color);
-                }
-            }
-        }
-
-        // Render left border
-        if let Some((blurred, blur_w)) = left_blur {
-            for y in borders.top..(new_h - borders.bottom) {
-                for x in 0..borders.left {
-                    let src_x = ((x as f32 / borders.left as f32) * blur_w as f32)
-                        .min(blur_w as f32 - 1.0) as u32;
-                    let color = blurred.get_pixel(src_x, y - borders.top);
-                    buf.put_pixel(x, y, *color);
-                }
-            }
-        }
-
-        // Render right border
-        if let Some((blurred, blur_w)) = right_blur {
-            for y in borders.top..(new_h - borders.bottom) {
-                for x in (new_w - borders.right)..new_w {
-                    let offset = new_w - x;
-                    let src_x = ((offset as f32 / borders.right as f32) * blur_w as f32)
-                        .min(blur_w as f32 - 1.0) as u32;
-                    let color = blurred.get_pixel(blur_w - 1 - src_x, y - borders.top);
-                    buf.put_pixel(x, y, *color);
-                }
-            }
-        }
-    }
-
-    Ok(DynamicImage::ImageRgba8(buf))
 }
 
 /// Compute effective font size and border sizes based on image dimensions
@@ -385,20 +231,12 @@ fn compute_effective_sizes(
         } else {
             opts.border_bottom
         };
-        let side = if opts.border_left == 0 {
+        let left = if opts.border_side == 0 {
             (bottom as f32 * 0.12).round().max(10.0) as u32
         } else {
-            opts.border_left
+            opts.border_side
         };
-        return Ok((
-            effective_font_size,
-            BorderSizes {
-                top: opts.border_top.unwrap_or(0),
-                bottom,
-                left: side,
-                right: side,
-            },
-        ));
+        return Ok((effective_font_size, BorderSizes { bottom, left }));
     }
 
     let font_bytes = font::load_font_bytes(&opts.font_path)?;
@@ -423,22 +261,13 @@ fn compute_effective_sizes(
     } else {
         opts.border_bottom.max(auto_bottom) // don't clip glyphs if user -H is too small
     };
-    let top = opts.border_top.unwrap_or(0);
-    let side = if opts.border_left == 0 {
+    let left = if opts.border_side == 0 {
         (bottom as f32 * 0.12).round().clamp(10.0, 36.0) as u32
     } else {
-        opts.border_left
+        opts.border_side
     };
 
-    Ok((
-        effective_font_size,
-        BorderSizes {
-            top,
-            bottom,
-            left: side,
-            right: side,
-        },
-    ))
+    Ok((effective_font_size, BorderSizes { bottom, left }))
 }
 
 /// Draw a full-width frosted-glass panel embedded in the bottom of the image.
@@ -1151,253 +980,6 @@ fn scale_for_visual_height(font: &ab_glyph::FontVec, desired_px: f32) -> PxScale
     }
 }
 
-/// Render text in a specific zone with specified alignment
-fn render_zone_text(
-    img: &mut DynamicImage,
-    font: &ab_glyph::FontVec,
-    text: &str,
-    scale: PxScale,
-    panel_x: u32,
-    panel_y: u32,
-    panel_w: u32,
-    panel_h: u32,
-    zone_start: f32,
-    zone_end: f32,
-    text_color: &Rgba<u8>,
-    alignment: TextAlignment,
-) {
-    use image::{GenericImageView, GenericImage};
-    let (img_w, img_h) = img.dimensions();
-
-    let scaled = font.as_scaled(scale);
-    let text_width = scaled_glyphs_total_width(font, text, scale);
-
-    // Calculate zone boundaries
-    let zone_left = panel_x + (panel_w as f32 * zone_start) as u32;
-    let zone_right = panel_x + (panel_w as f32 * zone_end) as u32;
-    let zone_width = zone_right - zone_left;
-
-    // Calculate X position based on alignment
-    let start_x = match alignment {
-        TextAlignment::Left => zone_left,
-        TextAlignment::Center => {
-            if text_width < zone_width as f32 {
-                zone_left + ((zone_width as f32 - text_width) / 2.0).max(0.0) as u32
-            } else {
-                zone_left
-            }
-        }
-        TextAlignment::Right => {
-            if text_width < zone_width as f32 {
-                (zone_right - text_width as u32).max(zone_left)
-            } else {
-                zone_right - text_width as u32
-            }
-        }
-    };
-
-    // Vertical centering (single line)
-    let text_height = scaled.height().abs() + scaled.line_gap();
-    let start_y = panel_y + ((panel_h as f32 - text_height) / 2.0).max(0.0) as u32;
-
-    // Render text
-    let mut cursor_x = start_x as f32;
-    for c in text.chars() {
-        let gid = scaled.glyph_id(c);
-        let advance = scaled.h_advance(gid);
-        let glyph = gid.with_scale_and_position(scale, point(cursor_x, start_y as f32));
-        cursor_x += advance;
-
-        if let Some(outlined) = font.outline_glyph(glyph) {
-            let bounds = outlined.px_bounds();
-            outlined.draw(|lx, ly, alpha| {
-                let gx = lx as f32 + bounds.min.x;
-                let gy = ly as f32 + bounds.min.y;
-                if gx >= 0.0 && gy >= 0.0 && gx < img_w as f32 && gy < img_h as f32 {
-                    let px = gx as u32;
-                    let py = gy as u32;
-                    let fg_alpha = (alpha.min(1.0) * 255.0) as u8;
-                    let existing = buf_get(img, px, py);
-                    let blended = blend_pixels(text_color, fg_alpha, &existing);
-                    buf_put(img, px, py, blended);
-                }
-            });
-        }
-    }
-}
-
-/// Render two-line text (parameters + date) in right zone
-fn render_two_line_text(
-    img: &mut DynamicImage,
-    font: &ab_glyph::FontVec,
-    line1: &str,
-    line2: &str,
-    scale: PxScale,
-    panel_x: u32,
-    panel_y: u32,
-    panel_w: u32,
-    panel_h: u32,
-) {
-    use image::{GenericImageView, GenericImage};
-    let (_img_w, _img_h) = img.dimensions();
-
-    let scaled = font.as_scaled(scale);
-
-    // Right third of panel
-    let zone_left = panel_x + (panel_w as f32 * 0.66) as u32;
-    let zone_right = panel_x + panel_w;
-    let zone_width = zone_right - zone_left;
-
-    // Center horizontally in zone
-    let text_width1 = scaled_glyphs_total_width(font, line1, scale);
-    let start_x = zone_left + ((zone_width as f32 - text_width1) / 2.0).max(0.0) as u32;
-
-    // Vertical position: line 1 at top, line 2 at bottom
-    let _text_height = scaled.height().abs() + scaled.line_gap();
-    let line1_y = panel_y + (panel_h as f32 * 0.25) as u32;
-    let line2_y = panel_y + (panel_h as f32 * 0.55) as u32;
-
-    // Render line 1
-    render_text_at(img, font, line1, scale, start_x, line1_y);
-
-    // Render line 2
-    render_text_at(img, font, line2, scale, start_x, line2_y);
-}
-
-/// Render single line of text at position
-fn render_text_at(
-    img: &mut DynamicImage,
-    font: &ab_glyph::FontVec,
-    text: &str,
-    scale: PxScale,
-    start_x: u32,
-    start_y: u32,
-) {
-    use image::{GenericImageView, GenericImage};
-    let (img_w, img_h) = img.dimensions();
-    let text_color = Rgba([255, 255, 255, 255]);
-
-    let scaled = font.as_scaled(scale);
-    let mut cursor_x = start_x as f32;
-
-    for c in text.chars() {
-        let gid = scaled.glyph_id(c);
-        let advance = scaled.h_advance(gid);
-        let glyph = gid.with_scale_and_position(scale, point(cursor_x, start_y as f32));
-        cursor_x += advance;
-
-        if let Some(outlined) = font.outline_glyph(glyph) {
-            let bounds = outlined.px_bounds();
-            outlined.draw(|lx, ly, alpha| {
-                let gx = lx as f32 + bounds.min.x;
-                let gy = ly as f32 + bounds.min.y;
-                if gx >= 0.0 && gy >= 0.0 && gx < img_w as f32 && gy < img_h as f32 {
-                    let px = gx as u32;
-                    let py = gy as u32;
-                    let fg_alpha = (alpha.min(1.0) * 255.0) as u8;
-                    let existing = buf_get(img, px, py);
-                    let blended = blend_pixels(&text_color, fg_alpha, &existing);
-                    buf_put(img, px, py, blended);
-                }
-            });
-        }
-    }
-}
-
-/// Render watermark text onto the image border
-fn render_watermark_text(
-    img: &mut DynamicImage,
-    font_path: &Path,
-    font_size: u32,
-    exif: &ExifData,
-    borders: &BorderSizes,
-    text_color: &Rgba<u8>,
-) -> AppResult<()> {
-    let text = exif.format_watermark();
-    if text.is_empty() {
-        return Ok(());
-    }
-
-    let font_bytes = font::load_font_bytes(font_path)?;
-    let font = ab_glyph::FontVec::try_from_vec(font_bytes)
-        .map_err(|e| AppError::FontError(e.to_string()))?;
-
-    use image::{GenericImageView, GenericImage};
-    let (img_w, img_h) = img.dimensions();
-
-    let scale = PxScale::from(font_size as f32);
-    let scaled = font.as_scaled(scale);
-
-    // Measure total text width
-    let text_width = scaled_glyphs_total_width(&font, &text, scale);
-    if text_width == 0.0 {
-        return Ok(());
-    }
-
-    // Center text horizontally in the border area
-    let start_x = ((img_w as f32 - text_width) / 2.0).max(0.0);
-
-    // --- Two-pass approach for vertical centering ---
-    // Pass 1: render glyphs at y=0 to measure actual pixel bounds
-    let mut min_py = f32::INFINITY;
-    let mut max_py = f32::NEG_INFINITY;
-    let mut cursor_x = start_x;
-
-    for c in text.chars() {
-        let gid = scaled.glyph_id(c);
-        let advance = scaled.h_advance(gid);
-        let glyph = gid.with_scale_and_position(scale, point(cursor_x, 0.0));
-        cursor_x += advance;
-
-        if let Some(outlined) = font.outline_glyph(glyph) {
-            let b = outlined.px_bounds();
-            min_py = min_py.min(b.min.y);
-            max_py = max_py.max(b.max.y);
-        }
-    }
-
-    let text_pixel_height = (max_py - min_py).max(1.0);
-    let border_top = img_h - borders.bottom;
-    let border_top_f = border_top as f32;
-
-    // Pass 2: position glyphs so their pixel bounds are centered in the border
-    let target_min_y = border_top_f + (borders.bottom as f32 - text_pixel_height) / 2.0;
-    let y_offset = target_min_y - min_py;
-
-    cursor_x = start_x;
-    for c in text.chars() {
-        let gid = scaled.glyph_id(c);
-        let advance = scaled.h_advance(gid);
-        let mut glyph = gid.with_scale_and_position(scale, point(cursor_x, 0.0));
-        glyph.position.y += y_offset;
-        cursor_x += advance;
-
-        if let Some(outlined) = font.outline_glyph(glyph) {
-            let bounds = outlined.px_bounds();
-            outlined.draw(|lx, ly, alpha| {
-                // Convert rasterizer-local coords to global image coords
-                let gx = lx as f32 + bounds.min.x;
-                let gy = ly as f32 + bounds.min.y;
-                if gx >= 0.0
-                    && gy >= 0.0
-                    && gx < img_w as f32
-                    && gy < img_h as f32
-                    && gy >= border_top as f32
-                {
-                    let px = gx as u32;
-                    let py = gy as u32;
-                    let fg_alpha = (alpha.min(1.0) * 255.0) as u8;
-                    let existing = buf_get(img, px, py);
-                    let blended = blend_pixels(text_color, fg_alpha, &existing);
-                    buf_put(img, px, py, blended);
-                }
-            });
-        }
-    }
-
-    Ok(())
-}
-
 /// Get pixel from DynamicImage
 fn buf_get(img: &DynamicImage, x: u32, y: u32) -> Rgba<u8> {
     match img {
@@ -1454,7 +1036,6 @@ fn save_image(img: &DynamicImage, path: &Path) -> AppResult<()> {
     match ext.as_str() {
         "jpg" | "jpeg" => {
             use image::codecs::jpeg::JpegEncoder;
-            use std::io::Write;
             let rgb = img.to_rgb8();
             let mut buf = Vec::new();
             JpegEncoder::new_with_quality(&mut buf, 100u8)

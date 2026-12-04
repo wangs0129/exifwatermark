@@ -536,8 +536,3 @@ pub fn remove_exif_tags(path: &Path) -> AppResult<()> {
 
     Ok(())
 }
-
-#[allow(dead_code)]
-pub fn show_exif(path: &Path) -> AppResult<ExifData> {
-    read_exif(path)
-}

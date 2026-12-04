@@ -12,33 +12,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # ── CI: build + test on every push/PR ──────────────────────────
-  ci:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install system deps (Linux only)
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y exiftool imagemagick fonts-noto-cjk
-      - name: Build
-        run: cargo build --release --verbose
-      - name: Run tests
-        run: cargo test
-      - name: Upload binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: exifwatermark-${{ matrix.os }}
-          path: target/release/exifwatermark*
-          retention-days: 7
-
-  # ── Cross-compile for all targets ──────────────────────────────
-  cross-compile:
+  # ── Build (and test on native host targets) ────────────────────
+  build:
     strategy:
       fail-fast: false
       matrix:
@@ -47,30 +22,35 @@ jobs:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             name: exifwatermark-x86_64-linux
+            native: true
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
             name: exifwatermark-aarch64-linux
-          # macOS
+            native: false
+          # macOS (macos-latest is Apple Silicon)
           - target: x86_64-apple-darwin
             os: macos-latest
             name: exifwatermark-x86_64-macos
+            native: false
           - target: aarch64-apple-darwin
             os: macos-latest
             name: exifwatermark-aarch64-macos
+            native: true
           # Windows
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             name: exifwatermark-x86_64-windows.exe
+            native: true
           - target: aarch64-pc-windows-msvc
             os: windows-latest
             name: exifwatermark-aarch64-windows.exe
+            native: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Install cross-compilation targets
-        run: |
-          rustup target add ${{ matrix.target }}
+        run: rustup target add ${{ matrix.target }}
 
       - name: Install cross-compilation tools (Linux ARM)
         if: matrix.target == 'aarch64-unknown-linux-gnu'
@@ -79,9 +59,9 @@ jobs:
           sudo apt-get install -y gcc-aarch64-linux-gnu
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
 
-      - name: Install cross-compilation tools (Windows ARM)
-        if: matrix.target == 'aarch64-pc-windows-msvc'
-        run: rustup target add aarch64-pc-windows-msvc
+      - name: Run tests (native host only)
+        if: matrix.native
+        run: cargo test
 
       - name: Build release
         run: cargo build --release --verbose --target ${{ matrix.target }}
@@ -95,25 +75,19 @@ jobs:
 
   # ── Publish to GitHub Releases ──────────────────────────────────
   publish-release:
-    needs: [ci, cross-compile]
+    needs: [build]
     if: github.event_name == 'release' && github.event.action == 'published'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-unknown-linux-gnu
-            name: exifwatermark-x86_64-linux
-          - target: aarch64-unknown-linux-gnu
-            name: exifwatermark-aarch64-linux
-          - target: x86_64-apple-darwin
-            name: exifwatermark-x86_64-macos
-          - target: aarch64-apple-darwin
-            name: exifwatermark-aarch64-macos
-          - target: x86_64-pc-windows-msvc
-            name: exifwatermark-x86_64-windows.exe
-          - target: aarch64-pc-windows-msvc
-            name: exifwatermark-aarch64-windows.exe
+          - name: exifwatermark-x86_64-linux
+          - name: exifwatermark-aarch64-linux
+          - name: exifwatermark-x86_64-macos
+          - name: exifwatermark-aarch64-macos
+          - name: exifwatermark-x86_64-windows.exe
+          - name: exifwatermark-aarch64-windows.exe
     steps:
       - uses: actions/download-artifact@v4
         with:

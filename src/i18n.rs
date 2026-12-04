@@ -25,6 +25,7 @@ pub enum Lang {
 }
 
 impl Lang {
+    /// BCP-47-ish tag for the active catalog (GUI / config; covered by unit tests).
     #[allow(dead_code)]
     pub fn code(self) -> &'static str {
         match self {
@@ -64,6 +65,9 @@ mod tests {
         assert_eq!(parse_lang_tag("ru"), Some(Lang::RuRu));
         assert_eq!(parse_lang_tag("ru_RU"), Some(Lang::RuRu));
         assert_eq!(parse_lang_tag("C"), None);
+        assert_eq!(Lang::ZhHant.code(), "zh-Hant");
+        assert_eq!(Lang::FrCa.code(), "fr-CA");
+        assert_eq!(Lang::EnGb.code(), "en-GB");
     }
 }
 
@@ -226,6 +230,14 @@ Examples:
   exifwatermark --lang en_GB add --help
   exifwatermark --lang fr_CA add --help
 
+Key options (see also: add --help):
+  -o, --output FILE     Write result here (single file). Else *_watermarked.*
+  --font PATH|FAMILY    Left/right text face (e.g. \"Cascadia Code\")
+  --font-brand …        Centre brand-text face when no logo (e.g. \"Fira Code\")
+  --logo FILE           Centre logo PNG/WebP; else auto <Make>.png
+  --opacity 0.0–1.0     Dark wash on frost (default 0.7; try 0.5 for lighter)
+  --blur-radius N       Blur multiplier (default 3; 0=off; try 2 with opacity 0.5)
+
 Environment:
   EXIFWATERMARK_LANG   Override UI language (en_US|en_GB|zh_CN|zh_TW|zh_HK|fr_FR|fr_CA|ru_RU|…)
   LANG / LC_MESSAGES   Used when --lang is omitted
@@ -248,7 +260,9 @@ If omitted: EXIFWATERMARK_LANG, then LC_ALL / LC_MESSAGES / LANG.",
 
         // Commands
         "cmd.add" => "Add frosted-glass EXIF watermark",
-        "cmd.add.long" => "Embed a full-width frosted panel and render three-zone EXIF text/logo without changing canvas size.",
+        "cmd.add.long" => "\
+Embed a full-width frosted panel and render three-zone EXIF text/logo without changing canvas size.\n\
+Tune appearance with --font / --font-brand / --logo, frost with --opacity / --blur-radius, and write with -o.",
         "cmd.remove" => "Remove bottom panel (crop) and optional EXIF tags",
         "cmd.remove.long" => "Crop the bottom border_height pixels and optionally strip watermark-related EXIF tags.",
         "cmd.show" => "Show EXIF fields for an image",
@@ -261,26 +275,57 @@ If omitted: EXIFWATERMARK_LANG, then LC_ALL / LC_MESSAGES / LANG.",
         "add.border_top.long" => "Optional top border used only by legacy expand modes. Embedded frosted panel ignores this (leave unset).",
         "add.border_side" => "Horizontal padding of the three zones (0 = auto)",
         "add.border_side.long" => "Left/right inset for model / logo / params. 0 auto-scales from panel height (~12%).",
-        "add.font" => "Body font: file path or family name (auto CJK/sans if omitted)",
-        "add.font.long" => "Font for left model and right params/date. Accepts a .ttf/.otf path or a family name from --list-fonts (e.g. \"Noto Sans CJK SC\").",
-        "add.font_brand" => "Center brand text font (path or family; default serif)",
-        "add.font_brand.long" => "Font used when no --logo is found and the center zone shows brand text (SONY, Nikon, …). Prefers a serif face when omitted.",
+        "add.font" => "--font: body typeface (file path or family; auto CJK/sans if omitted)",
+        "add.font.long" => "\
+LEFT zone (camera model) + RIGHT zone (exposure + date).\n\
+Accepts:\n\
+  • a font file: .ttf / .otf / .ttc path\n\
+  • a family name from --list-fonts (e.g. \"Cascadia Code\", \"Noto Sans CJK SC\")\n\
+Omitted → automatic CJK-capable / sans-serif system font.\n\
+Does not affect centre brand text (see --font-brand) or a drawn --logo.\n\
+Example: --font \"Cascadia Code\"",
+        "add.font_brand" => "--font-brand: centre brand-text typeface (path or family; default serif)",
+        "add.font_brand.long" => "\
+CENTRE zone when no logo image is drawn (brand text such as SONY / Nikon).\n\
+Same forms as --font: file path or family name (e.g. \"Fira Code\").\n\
+When --logo (or auto <Brand>.png) succeeds, brand text is not drawn — this flag is unused.\n\
+Omitted → prefer a serif face for a classic brand look.\n\
+Example: --font-brand \"Fira Code\"",
         "add.font_size" => "Body font size hint (≤16 ⇒ auto-scale with image width)",
         "add.font_size.long" => "If ≤16 (default 12), size is auto: roughly image_width/48 clamped to 20–80, then fitted to the panel. If >16, that pixel size is used as the base hint.",
         "add.font_size_brand" => "Center brand text size (default ~panel-relative)",
         "add.font_size_brand.long" => "Optional explicit size for center brand text. Ignored when a logo image is drawn.",
-        "add.logo" => "Brand logo image (PNG/WebP). Else auto <Brand>.png in CWD",
-        "add.logo.long" => "Path to a logo with alpha (e.g. Nikon.png). If omitted, searches the current directory / next to the binary for names derived from EXIF Make (Nikon.png, SONY.png, …). Drawn in the center zone.",
+        "add.logo" => "--logo: centre brand image (PNG/WebP); else auto <Brand>.png",
+        "add.logo.long" => "\
+CENTRE zone logo. Prefer PNG/WebP with alpha.\n\
+Example: --logo Nikon.png\n\
+If omitted, searches the current directory and next to the binary for names derived\n\
+from EXIF Make (Nikon.png, SONY.png, Canon.png, …). If none found, falls back to\n\
+brand text rendered with --font-brand.\n\
+--logo-tint recolors RGB to --text-color while keeping alpha (white mark on dark frost).",
         "add.logo_tint" => "Recolor logo to --text-color (keep alpha)",
         "add.logo_tint.long" => "When set, logo RGB is replaced by --text-color while preserving alpha — useful for white marks on dark frost. Default keeps original logo colors.",
         "add.color" => "Reserved solid border color (hex), default #000000",
         "add.color.long" => "Legacy solid-fill color. The frosted panel mainly uses blur + wash; this is kept for compatibility.",
         "add.text_color" => "Watermark text color (hex), default #ffffff",
         "add.text_color.long" => "Color for model / brand text / params / date (and logo when --logo-tint).",
-        "add.opacity" => "Frosted wash strength 0.0–1.0 (default 0.7)",
-        "add.opacity.long" => "How strongly the dark wash covers the blurred pixels. Higher = darker / more opaque glass.",
-        "add.blur_radius" => "Frost blur multiplier (default 3; 0 = no blur)",
-        "add.blur_radius.long" => "Scales the auto blur sigma (derived from panel height). 3 is neutral; raise for softer glass, 0 disables blur.",
+        "add.opacity" => "--opacity: dark wash strength 0.0–1.0 (default 0.7)",
+        "add.opacity.long" => "\
+How strongly the cool dark wash covers the blurred strip (0.0–1.0, default 0.7).\n\
+The panel itself is opaque RGB (not a see-through overlay); opacity only tunes wash vs blur.\n\
+  • 0.3–0.5 → lighter glass, more blur colour shows (e.g. --opacity 0.5)\n\
+  • 0.7     → default balanced Sony-style dark frost\n\
+  • 0.9–1.0 → near-black bar, maximum text contrast\n\
+Works together with --blur-radius (blur first, then wash).",
+        "add.blur_radius" => "--blur-radius: frost blur multiplier (default 3; 0 = no blur)",
+        "add.blur_radius.long" => "\
+Multiplies the auto blur sigma derived from panel height (default 3 = neutral).\n\
+Pipeline: sample bottom strip → downscale → Gaussian blur → upscale → dark wash (--opacity).\n\
+  • 0 → no blur (flat / solid-looking bar)\n\
+  • 2 → slightly sharper frost (pairs well with --opacity 0.5)\n\
+  • 3 → default soft glass\n\
+  • 5+ → heavier frost (slower)\n\
+Example: --blur-radius 2",
         "add.format" => "Output format: jpg|png|webp (default: same as input)",
         "add.format.long" => "Force encoder format. When omitted, the extension of -o / the input file is used.",
         "add.overwrite" => "Overwrite the input file instead of writing *_watermarked.*",
@@ -289,8 +334,13 @@ If omitted: EXIFWATERMARK_LANG, then LC_ALL / LC_MESSAGES / LANG.",
         "add.exif.long" => "After saving pixels, write Make/Model/lens/exposure tags onto the output via little_exif.",
         "add.recursive" => "Recurse into subdirectories when INPUT is a directory",
         "add.recursive.long" => "Walk the tree with walkdir and process every supported image. Non-recursive mode only reads the top-level directory.",
-        "add.output" => "Output path (single-file mode)",
-        "add.output.long" => "Explicit output file. Ignored for multi-file batch (each file gets *_watermarked.* unless --overwrite).",
+        "add.output" => "-o/--output: write watermarked file here (single-file mode)",
+        "add.output.long" => "\
+Explicit output path for one input file.\n\
+  • Extension picks the encoder if --format is omitted (.png / .jpg / .webp, …)\n\
+  • Without -o and without --overwrite → <stem>_watermarked.<ext> beside the input\n\
+  • Directory / batch mode: ignored (each file gets *_watermarked.* unless --overwrite)\n\
+Example: -o out.png",
 
         // remove
         "remove.border_height" => "Pixels to crop from the bottom (default 40)",
@@ -348,6 +398,13 @@ fn en_gb(key: &str) -> Option<&'static str> {
         }
         "add.format" => "Output format: jpg|png|webp (default: same as input)",
         "add.overwrite" => "Overwrite the input file instead of *_watermarked.*",
+        "add.opacity.long" => "\
+How strongly the cool dark wash covers the blurred strip (0.0–1.0, default 0.7).\n\
+The panel itself is opaque RGB (not a see-through overlay); opacity only tunes wash vs blur.\n\
+  • 0.3–0.5 → lighter glass, more blur colour shows (e.g. --opacity 0.5)\n\
+  • 0.7     → default balanced Sony-style dark frost\n\
+  • 0.9–1.0 → near-black bar, maximum text contrast\n\
+Works together with --blur-radius (blur first, then wash).",
         "msg.watermark_added" => "Watermark added",
         "arg.lang" => {
             "UI language / region (en_US, en_GB, zh_CN, zh_TW, zh_HK, fr_FR, fr_CA, ru_RU, …)"
@@ -382,6 +439,14 @@ exifwatermark 在图片底部嵌入全宽毛玻璃面板，并以三区布局绘
   exifwatermark --lang en_GB add --help
   exifwatermark --lang fr_CA add --help
 
+常用选项（详见 add --help）:
+  -o, --output FILE     单文件输出路径；否则写 *_watermarked.*
+  --font PATH|FAMILY    左/右区正文字体（如 \"Cascadia Code\"）
+  --font-brand …        无 Logo 时中区品牌文字字体（如 \"Fira Code\"）
+  --logo FILE           中区 Logo；省略则按 Make 自动找 <Brand>.png
+  --opacity 0.0–1.0     毛玻璃暗色罩强度（默认 0.7；0.5 更透）
+  --blur-radius N       模糊倍率（默认 3；0=关；可与 opacity 0.5 配 2）
+
 环境变量:
   EXIFWATERMARK_LANG   强制界面语言 (en_US|en_GB|zh_CN|zh_TW|zh_HK|fr_FR|fr_CA|ru_RU|…)
   LANG / LC_MESSAGES   未指定 --lang 时使用
@@ -402,7 +467,9 @@ exifwatermark 在图片底部嵌入全宽毛玻璃面板，并以三区布局绘
   ru, ru-RU                 → 俄语\n\
 省略时依次读取 EXIFWATERMARK_LANG、LC_ALL、LC_MESSAGES、LANG。",
         "cmd.add" => "添加毛玻璃 EXIF 水印",
-        "cmd.add.long" => "在不改变画布尺寸的前提下，嵌入全宽毛玻璃条并绘制三区 EXIF 文字/Logo。",
+        "cmd.add.long" => "\
+在不改变画布尺寸的前提下，嵌入全宽毛玻璃条并绘制三区 EXIF 文字/Logo。\n\
+常用：--font / --font-brand / --logo 控制字体与标志；--opacity / --blur-radius 调节毛玻璃；-o 指定输出。",
         "cmd.remove" => "裁掉底部面板并可选清除 EXIF",
         "cmd.remove.long" => "从底部裁剪 border_height 像素，并可移除 add 写入的相关 EXIF 标签。",
         "cmd.show" => "显示图片 EXIF 字段",
@@ -413,26 +480,56 @@ exifwatermark 在图片底部嵌入全宽毛玻璃面板，并以三区布局绘
         "add.border_top.long" => "旧版外扩边框用。当前嵌入式毛玻璃可忽略。",
         "add.border_side" => "三区水平内边距（0 = 自动）",
         "add.border_side.long" => "左/中/右区域相对左右边缘的缩进。0 时约为面板高度的 12%。",
-        "add.font" => "正文字体：文件路径或字体族名（默认自动选 CJK/无衬线）",
-        "add.font.long" => "用于左侧型号与右侧参数/日期。可为 .ttf/.otf 路径，或 --list-fonts 中的族名（如 \"Noto Sans CJK SC\"）。",
-        "add.font_brand" => "中间品牌文字字体（路径或族名；默认衬线）",
-        "add.font_brand.long" => "无 Logo、中区显示品牌文字（SONY、Nikon…）时使用。省略时优先选衬线字体。",
+        "add.font" => "--font：正文字体（文件路径或字体族；省略则自动选 CJK/无衬线）",
+        "add.font.long" => "\
+用于【左区】机身型号与【右区】曝光参数/日期。\n\
+可接受：\n\
+  • 字体文件路径：.ttf / .otf / .ttc\n\
+  • --list-fonts 列出的族名（如 \"Cascadia Code\"、\"Noto Sans CJK SC\"）\n\
+省略 → 自动挑选支持 CJK 的系统无衬线字体。\n\
+不影响中区品牌字（见 --font-brand）或已绘制的 --logo。\n\
+示例：--font \"Cascadia Code\"",
+        "add.font_brand" => "--font-brand：中区品牌文字字体（路径或族名；默认衬线）",
+        "add.font_brand.long" => "\
+仅在【中区】以文字显示品牌名（SONY、Nikon…）时生效——即没有成功加载 Logo 时。\n\
+写法与 --font 相同：文件路径或族名（如 \"Fira Code\"）。\n\
+若 --logo（或自动 <Brand>.png）绘制成功，中区画 Logo，本选项无效。\n\
+省略 → 优先选用衬线字体，更接近经典品牌字外观。\n\
+示例：--font-brand \"Fira Code\"",
         "add.font_size" => "正文字号提示（≤16 时按图片宽度自动缩放）",
         "add.font_size.long" => "≤16（默认 12）时自动约为 image_width/48 并限制在 20–80，再按面板适配。>16 则作为基础字号提示。",
         "add.font_size_brand" => "中间品牌文字字号（默认随面板）",
         "add.font_size_brand.long" => "中区品牌文字的可选固定字号。绘制 Logo 时忽略。",
-        "add.logo" => "品牌 Logo 图片（PNG/WebP）。省略则在当前目录找 <Brand>.png",
-        "add.logo.long" => "带透明通道的 Logo（如 Nikon.png）。省略时按 EXIF Make 在当前目录/可执行文件旁查找 Nikon.png、SONY.png 等，绘于中区。",
+        "add.logo" => "--logo：中区品牌图（PNG/WebP）；省略则自动找 <Brand>.png",
+        "add.logo.long" => "\
+【中区】品牌 Logo。建议 PNG/WebP 并带透明通道。\n\
+示例：--logo Nikon.png\n\
+省略时，按 EXIF Make 在当前目录与可执行文件旁查找 Nikon.png、SONY.png、Canon.png 等；\n\
+都找不到则退回用 --font-brand 渲染品牌文字。\n\
+--logo-tint 可将 Logo RGB 重着色为 --text-color（保留 alpha），适合深色毛玻璃上的白标。",
         "add.logo_tint" => "将 Logo 重着色为 --text-color（保留透明度）",
         "add.logo_tint.long" => "开启后用文字色替换 Logo RGB，保留 alpha，适合深色毛玻璃上的白色标。默认保留原色。",
         "add.color" => "保留的纯色边框色（十六进制），默认 #000000",
         "add.color.long" => "旧版实心填充色。毛玻璃主要靠模糊+罩色；此参数仅为兼容保留。",
         "add.text_color" => "水印文字颜色（十六进制），默认 #ffffff",
         "add.text_color.long" => "型号/品牌字/参数/日期颜色（以及 --logo-tint 时的 Logo 色）。",
-        "add.opacity" => "毛玻璃罩色强度 0.0–1.0（默认 0.7）",
-        "add.opacity.long" => "暗色罩覆盖模糊底的强度。越大越不透明。",
-        "add.blur_radius" => "模糊倍率（默认 3；0 = 不模糊）",
-        "add.blur_radius.long" => "乘在由面板高度推导的 sigma 上。3 为中性；增大更柔，0 关闭模糊。",
+        "add.opacity" => "--opacity：暗色罩强度 0.0–1.0（默认 0.7）",
+        "add.opacity.long" => "\
+毛玻璃条上「冷色暗罩」盖住模糊底的强度（0.0–1.0，默认 0.7）。\n\
+面板本身是不透明 RGB（不是半透明叠在照片上）；本参数只调节罩色 vs 模糊底的深浅。\n\
+  • 0.3–0.5 → 更透、更能看出模糊底色（例如 --opacity 0.5）\n\
+  • 0.7     → 默认，接近 Sony 风格深色毛玻璃\n\
+  • 0.9–1.0 → 近黑条，文字对比最强\n\
+与 --blur-radius 配合：先模糊，再罩色。",
+        "add.blur_radius" => "--blur-radius：毛玻璃模糊倍率（默认 3；0 = 不模糊）",
+        "add.blur_radius.long" => "\
+乘在由面板高度自动推导的模糊 sigma 上（默认 3 = 中性）。\n\
+流程：采样底边 → 降采样 → 高斯模糊 → 放大 → 暗色罩（--opacity）。\n\
+  • 0 → 不模糊（看起来接近纯色条）\n\
+  • 2 → 稍锐的毛玻璃（常与 --opacity 0.5 搭配）\n\
+  • 3 → 默认柔和毛玻璃\n\
+  • 5+ → 更糊、更慢\n\
+示例：--blur-radius 2",
         "add.format" => "输出格式：jpg|png|webp（默认与输入相同）",
         "add.format.long" => "强制编码格式。省略时使用 -o 或输入文件的扩展名。",
         "add.overwrite" => "覆盖原文件（否则写 *_watermarked.*）",
@@ -441,8 +538,13 @@ exifwatermark 在图片底部嵌入全宽毛玻璃面板，并以三区布局绘
         "add.exif.long" => "保存像素后，用 little_exif 写入 Make/Model/镜头/曝光等标签。",
         "add.recursive" => "INPUT 为目录时递归子目录",
         "add.recursive.long" => "用 walkdir 遍历并处理所有支持的图片；非递归只读顶层。",
-        "add.output" => "输出路径（单文件模式）",
-        "add.output.long" => "显式输出文件。批量多文件时忽略（各文件用 *_watermarked.* 或 --overwrite）。",
+        "add.output" => "-o/--output：水印结果写入此路径（仅单文件）",
+        "add.output.long" => "\
+单张输入时的显式输出路径。\n\
+  • 未指定 --format 时，由扩展名决定编码器（.png / .jpg / .webp …）\n\
+  • 既无 -o 也无 --overwrite → 在输入旁生成 <名>_watermarked.<ext>\n\
+  • 目录/批量模式：忽略本选项（各文件用 *_watermarked.*，或加 --overwrite）\n\
+示例：-o out.png",
         "remove.border_height" => "从底部裁掉的像素高度（默认 40）",
         "remove.border_height.long" => "应与添加时的面板高度一致。自动高度可能需要实测后填写。",
         "remove.exif" => "同时移除水印相关 EXIF（默认开启）",
@@ -500,6 +602,14 @@ exifwatermark 在圖片底部嵌入全寬毛玻璃面板，並以三區版面繪
   exifwatermark --lang en_GB add --help
   exifwatermark --lang fr_CA add --help
 
+常用選項（詳見 add --help）:
+  -o, --output FILE     單檔輸出路徑；否則寫 *_watermarked.*
+  --font PATH|FAMILY    左/右區內文字型（如 \"Cascadia Code\"）
+  --font-brand …        無 Logo 時中區品牌文字字型（如 \"Fira Code\"）
+  --logo FILE           中區 Logo；省略則依 Make 自動找 <Brand>.png
+  --opacity 0.0–1.0     毛玻璃暗色罩強度（預設 0.7；0.5 更透）
+  --blur-radius N       模糊倍率（預設 3；0=關；可與 opacity 0.5 配 2）
+
 環境變數:
   EXIFWATERMARK_LANG   強制介面語言 (en_US|en_GB|zh_CN|zh_TW|zh_HK|fr_FR|fr_CA|ru_RU|…)
   LANG / LC_MESSAGES   未指定 --lang 時使用
@@ -520,7 +630,9 @@ exifwatermark 在圖片底部嵌入全寬毛玻璃面板，並以三區版面繪
   ru, ru-RU                 → 俄語\n\
 省略時依序讀取 EXIFWATERMARK_LANG、LC_ALL、LC_MESSAGES、LANG。",
         "cmd.add" => "加入毛玻璃 EXIF 浮水印",
-        "cmd.add.long" => "在不改變畫布尺寸的前提下，嵌入全寬毛玻璃條並繪製三區 EXIF 文字/Logo。",
+        "cmd.add.long" => "\
+在不改變畫布尺寸的前提下，嵌入全寬毛玻璃條並繪製三區 EXIF 文字/Logo。\n\
+常用：--font / --font-brand / --logo 控制字型與標誌；--opacity / --blur-radius 調節毛玻璃；-o 指定輸出。",
         "cmd.remove" => "裁掉底部面板並可選清除 EXIF",
         "cmd.remove.long" => "從底部裁剪 border_height 像素，並可移除 add 寫入的相關 EXIF 標籤。",
         "cmd.show" => "顯示圖片 EXIF 欄位",
@@ -531,26 +643,56 @@ exifwatermark 在圖片底部嵌入全寬毛玻璃面板，並以三區版面繪
         "add.border_top.long" => "舊版外擴邊框用。目前嵌入式毛玻璃可忽略。",
         "add.border_side" => "三區水平內邊距（0 = 自動）",
         "add.border_side.long" => "左/中/右區域相對左右邊緣的縮排。0 時約為面板高度的 12%。",
-        "add.font" => "內文字型：檔案路徑或字型族名（預設自動選 CJK/無襯線）",
-        "add.font.long" => "用於左側型號與右側參數/日期。可為 .ttf/.otf 路徑，或 --list-fonts 中的族名（如 \"Noto Sans CJK TC\"）。",
-        "add.font_brand" => "中間品牌文字字型（路徑或族名；預設襯線）",
-        "add.font_brand.long" => "無 Logo、中區顯示品牌文字（SONY、Nikon…）時使用。省略時優先選襯線字型。",
+        "add.font" => "--font：內文字型（檔案路徑或字型族；省略則自動選 CJK/無襯線）",
+        "add.font.long" => "\
+用於【左區】機身型號與【右區】曝光參數/日期。\n\
+可接受：\n\
+  • 字型檔路徑：.ttf / .otf / .ttc\n\
+  • --list-fonts 列出的族名（如 \"Cascadia Code\"、\"Noto Sans CJK TC\"）\n\
+省略 → 自動挑選支援 CJK 的系統無襯線字型。\n\
+不影響中區品牌字（見 --font-brand）或已繪製的 --logo。\n\
+範例：--font \"Cascadia Code\"",
+        "add.font_brand" => "--font-brand：中區品牌文字字型（路徑或族名；預設襯線）",
+        "add.font_brand.long" => "\
+僅在【中區】以文字顯示品牌名（SONY、Nikon…）時生效——即沒有成功載入 Logo 時。\n\
+寫法與 --font 相同：檔案路徑或族名（如 \"Fira Code\"）。\n\
+若 --logo（或自動 <Brand>.png）繪製成功，中區畫 Logo，本選項無效。\n\
+省略 → 優先選用襯線字型。\n\
+範例：--font-brand \"Fira Code\"",
         "add.font_size" => "內文字級提示（≤16 時依圖片寬度自動縮放）",
         "add.font_size.long" => "≤16（預設 12）時自動約為 image_width/48 並限制在 20–80，再依面板適配。>16 則作為基礎字級提示。",
         "add.font_size_brand" => "中間品牌文字字級（預設隨面板）",
         "add.font_size_brand.long" => "中區品牌文字的可選固定字級。繪製 Logo 時忽略。",
-        "add.logo" => "品牌 Logo 圖片（PNG/WebP）。省略則在目前目錄找 <Brand>.png",
-        "add.logo.long" => "帶透明通道的 Logo（如 Nikon.png）。省略時依 EXIF Make 在目前目錄/可執行檔旁尋找 Nikon.png、SONY.png 等，繪於中區。",
+        "add.logo" => "--logo：中區品牌圖（PNG/WebP）；省略則自動找 <Brand>.png",
+        "add.logo.long" => "\
+【中區】品牌 Logo。建議 PNG/WebP 並帶透明通道。\n\
+範例：--logo Nikon.png\n\
+省略時，依 EXIF Make 在目前目錄與可執行檔旁尋找 Nikon.png、SONY.png、Canon.png 等；\n\
+都找不到則退回用 --font-brand 渲染品牌文字。\n\
+--logo-tint 可將 Logo RGB 重著色為 --text-color（保留 alpha）。",
         "add.logo_tint" => "將 Logo 重著色為 --text-color（保留透明度）",
         "add.logo_tint.long" => "開啟後用文字色取代 Logo RGB，保留 alpha，適合深色毛玻璃上的白色標。預設保留原色。",
         "add.color" => "保留的純色邊框色（十六進位），預設 #000000",
         "add.color.long" => "舊版實心填色。毛玻璃主要靠模糊+罩色；此參數僅為相容保留。",
         "add.text_color" => "浮水印文字顏色（十六進位），預設 #ffffff",
         "add.text_color.long" => "型號/品牌字/參數/日期顏色（以及 --logo-tint 時的 Logo 色）。",
-        "add.opacity" => "毛玻璃罩色強度 0.0–1.0（預設 0.7）",
-        "add.opacity.long" => "暗色罩覆蓋模糊底的強度。越大越不透明。",
-        "add.blur_radius" => "模糊倍率（預設 3；0 = 不模糊）",
-        "add.blur_radius.long" => "乘在由面板高度推導的 sigma 上。3 為中性；增大更柔，0 關閉模糊。",
+        "add.opacity" => "--opacity：暗色罩強度 0.0–1.0（預設 0.7）",
+        "add.opacity.long" => "\
+毛玻璃條上「冷色暗罩」蓋住模糊底的強度（0.0–1.0，預設 0.7）。\n\
+面板本身是不透明 RGB；本參數只調節罩色 vs 模糊底的深淺。\n\
+  • 0.3–0.5 → 更透、更能看出模糊底色（例如 --opacity 0.5）\n\
+  • 0.7     → 預設，接近 Sony 風格深色毛玻璃\n\
+  • 0.9–1.0 → 近黑條，文字對比最強\n\
+與 --blur-radius 配合：先模糊，再罩色。",
+        "add.blur_radius" => "--blur-radius：毛玻璃模糊倍率（預設 3；0 = 不模糊）",
+        "add.blur_radius.long" => "\
+乘在由面板高度自動推導的模糊 sigma 上（預設 3 = 中性）。\n\
+流程：取樣底邊 → 降採樣 → 高斯模糊 → 放大 → 暗色罩（--opacity）。\n\
+  • 0 → 不模糊（看起來接近純色條）\n\
+  • 2 → 稍銳的毛玻璃（常與 --opacity 0.5 搭配）\n\
+  • 3 → 預設柔和毛玻璃\n\
+  • 5+ → 更糊、更慢\n\
+範例：--blur-radius 2",
         "add.format" => "輸出格式：jpg|png|webp（預設與輸入相同）",
         "add.format.long" => "強制編碼格式。省略時使用 -o 或輸入檔的副檔名。",
         "add.overwrite" => "覆蓋原檔（否則寫 *_watermarked.*）",
@@ -559,8 +701,13 @@ exifwatermark 在圖片底部嵌入全寬毛玻璃面板，並以三區版面繪
         "add.exif.long" => "儲存像素後，用 little_exif 寫入 Make/Model/鏡頭/曝光等標籤。",
         "add.recursive" => "INPUT 為目錄時遞迴子目錄",
         "add.recursive.long" => "用 walkdir 遍歷並處理所有支援的圖片；非遞迴只讀頂層。",
-        "add.output" => "輸出路徑（單檔模式）",
-        "add.output.long" => "明確輸出檔。批次多檔時忽略（各檔用 *_watermarked.* 或 --overwrite）。",
+        "add.output" => "-o/--output：浮水印結果寫入此路徑（僅單檔）",
+        "add.output.long" => "\
+單張輸入時的明確輸出路徑。\n\
+  • 未指定 --format 時，由副檔名決定編碼器（.png / .jpg / .webp …）\n\
+  • 既無 -o 也無 --overwrite → 在輸入旁產生 <名>_watermarked.<ext>\n\
+  • 目錄/批次模式：忽略本選項（各檔用 *_watermarked.*，或加 --overwrite）\n\
+範例：-o out.png",
         "remove.border_height" => "從底部裁掉的像素高度（預設 40）",
         "remove.border_height.long" => "應與加入時的面板高度一致。自動高度可能需要實測後填寫。",
         "remove.exif" => "同時移除浮水印相關 EXIF（預設開啟）",
@@ -617,6 +764,14 @@ Exemples:
   exifwatermark --lang fr_CA add --help
   exifwatermark --lang zh_TW add --help
 
+Options clés (voir aussi : add --help) :
+  -o, --output FILE     Chemin de sortie (fichier unique) ; sinon *_watermarked.*
+  --font PATH|FAMILY    Police gauche/droite (ex. \"Cascadia Code\")
+  --font-brand …        Police du texte de marque sans logo (ex. \"Fira Code\")
+  --logo FILE           Logo centre ; sinon <Make>.png auto
+  --opacity 0.0–1.0     Voile sombre (défaut 0.7 ; 0.5 = plus clair)
+  --blur-radius N       Multiplicateur de flou (défaut 3 ; 0=off)
+
 Variables:
   EXIFWATERMARK_LANG   Langue (en_US|en_GB|zh_CN|zh_TW|fr_FR|fr_CA|ru_RU|…)
   LANG / LC_MESSAGES   Sans --lang
@@ -634,7 +789,9 @@ Force la langue de l'aide. Catalogues régionaux :\n\
   fr, fr-FR, fr-BE → français (France/UE) ; fr-CA → français (Canada)\n\
   ru, ru-RU → russe",
         "cmd.add" => "Ajouter le filigrane EXIF verre dépoli",
-        "cmd.add.long" => "Intègre un panneau pleine largeur et le texte/logo EXIF sans changer la taille du canevas.",
+        "cmd.add.long" => "\
+Intègre un panneau pleine largeur et le texte/logo EXIF sans changer la taille du canevas.\n\
+Réglages courants : --font / --font-brand / --logo, --opacity / --blur-radius, -o.",
         "cmd.remove" => "Retirer le panneau bas (recadrage) et EXIF optionnel",
         "cmd.remove.long" => "Recadre border_height pixels en bas et peut supprimer les balises EXIF du filigrane.",
         "cmd.show" => "Afficher les champs EXIF",
@@ -645,26 +802,56 @@ Force la langue de l'aide. Catalogues régionaux :\n\
         "add.border_top.long" => "Ancien mode d'extension. Le panneau intégré l'ignore.",
         "add.border_side" => "Marge horizontale des zones (0 = auto)",
         "add.border_side.long" => "Retrait gauche/droite. 0 ≈ 12 % de la hauteur du panneau.",
-        "add.font" => "Police du corps : chemin ou nom de famille",
-        "add.font.long" => "Police du modèle (gauche) et des paramètres (droite). Chemin .ttf/.otf ou nom (--list-fonts).",
-        "add.font_brand" => "Police du texte de marque (centre)",
-        "add.font_brand.long" => "Utilisée sans --logo pour le texte de marque. Serif par défaut.",
+        "add.font" => "--font : police du corps (chemin ou famille ; auto CJK/sans si omis)",
+        "add.font.long" => "\
+Zones GAUCHE (modèle) et DROITE (exposition + date).\n\
+Accepte :\n\
+  • un fichier .ttf / .otf / .ttc\n\
+  • un nom de famille de --list-fonts (ex. \"Cascadia Code\", \"Noto Sans CJK SC\")\n\
+Omise → police système sans empattements, CJK si possible.\n\
+N'affecte pas le centre (--font-brand) ni un --logo dessiné.\n\
+Exemple : --font \"Cascadia Code\"",
+        "add.font_brand" => "--font-brand : police du texte de marque (centre ; sérif par défaut)",
+        "add.font_brand.long" => "\
+Zone CENTRE quand aucun logo n'est dessiné (texte SONY / Nikon…).\n\
+Mêmes formes que --font : chemin ou nom (ex. \"Fira Code\").\n\
+Si --logo (ou <Marque>.png auto) réussit, ce drapeau est inutilisé.\n\
+Omise → préfère une police à empattements.\n\
+Exemple : --font-brand \"Fira Code\"",
         "add.font_size" => "Taille de police indicative (≤16 ⇒ auto)",
         "add.font_size.long" => "≤16 : taille ≈ largeur/48 (20–80). >16 : taille de base en pixels.",
         "add.font_size_brand" => "Taille du texte de marque",
         "add.font_size_brand.long" => "Taille optionnelle du centre. Ignorée si un logo est dessiné.",
-        "add.logo" => "Image du logo (PNG/WebP). Sinon <Marque>.png dans le CWD",
-        "add.logo.long" => "Logo avec alpha (ex. Nikon.png). Sinon recherche selon le Make EXIF.",
+        "add.logo" => "--logo : image de marque (PNG/WebP) ; sinon <Marque>.png auto",
+        "add.logo.long" => "\
+Logo en zone CENTRE. PNG/WebP avec alpha recommandé.\n\
+Exemple : --logo Nikon.png\n\
+Omise → cherche dans le CWD et à côté du binaire selon le Make EXIF\n\
+(Nikon.png, SONY.png, …). Sinon texte de marque via --font-brand.\n\
+--logo-tint recolore le RVB en --text-color (alpha conservé).",
         "add.logo_tint" => "Recolorier le logo avec --text-color",
         "add.logo_tint.long" => "Remplace le RVB du logo par la couleur du texte, alpha conservé.",
         "add.color" => "Couleur de bordure pleine (hex), défaut #000000",
         "add.color.long" => "Ancienne couleur unie ; le verre dépoli utilise surtout le flou.",
         "add.text_color" => "Couleur du texte (hex), défaut #ffffff",
         "add.text_color.long" => "Couleur du modèle / marque / paramètres / date.",
-        "add.opacity" => "Force du voile 0.0–1.0 (défaut 0.7)",
-        "add.opacity.long" => "Intensité du voile sombre sur le flou.",
-        "add.blur_radius" => "Multiplicateur de flou (défaut 3 ; 0 = aucun)",
-        "add.blur_radius.long" => "Multiplie le sigma auto. 3 = neutre ; 0 désactive le flou.",
+        "add.opacity" => "--opacity : force du voile sombre 0.0–1.0 (défaut 0.7)",
+        "add.opacity.long" => "\
+Intensité du voile sombre sur la bande floutée (0.0–1.0, défaut 0.7).\n\
+Le panneau est opaque (RVB) ; opacity ne règle que voile vs flou.\n\
+  • 0.3–0.5 → verre plus clair (ex. --opacity 0.5)\n\
+  • 0.7     → frost sombre style Sony (défaut)\n\
+  • 0.9–1.0 → barre quasi noire, contraste max\n\
+Avec --blur-radius : flou d'abord, puis voile.",
+        "add.blur_radius" => "--blur-radius : multiplicateur de flou (défaut 3 ; 0 = aucun)",
+        "add.blur_radius.long" => "\
+Multiplie le sigma auto dérivé de la hauteur du panneau (3 = neutre).\n\
+Pipeline : bande bas → sous-échantillonnage → flou gaussien → agrandissement → voile (--opacity).\n\
+  • 0 → pas de flou (barre quasi unie)\n\
+  • 2 → frost un peu plus net (souvent avec --opacity 0.5)\n\
+  • 3 → verre doux par défaut\n\
+  • 5+ → plus flou, plus lent\n\
+Exemple : --blur-radius 2",
         "add.format" => "Format de sortie : jpg|png|webp",
         "add.format.long" => "Force le format. Sinon extension de -o / de l'entrée.",
         "add.overwrite" => "Écraser le fichier d'entrée",
@@ -673,8 +860,13 @@ Force la langue de l'aide. Catalogues régionaux :\n\
         "add.exif.long" => "Après les pixels, écrit Make/Model/etc. via little_exif.",
         "add.recursive" => "Parcourir les sous-dossiers",
         "add.recursive.long" => "Traite toutes les images supportées de l'arbre.",
-        "add.output" => "Chemin de sortie (fichier unique)",
-        "add.output.long" => "Sortie explicite. Ignoré en lot multi-fichiers.",
+        "add.output" => "-o/--output : chemin du fichier filigrané (fichier unique)",
+        "add.output.long" => "\
+Chemin de sortie explicite pour une seule entrée.\n\
+  • Sans --format, l'extension choisit le codec (.png / .jpg / .webp…)\n\
+  • Sans -o ni --overwrite → <nom>_watermarked.<ext> à côté de l'entrée\n\
+  • Mode lot/répertoire : ignoré (*_watermarked.* ou --overwrite)\n\
+Exemple : -o out.png",
         "remove.border_height" => "Pixels à retirer en bas (défaut 40)",
         "remove.border_height.long" => "Doit correspondre à la hauteur ajoutée.",
         "remove.exif" => "Supprimer aussi les balises EXIF du filigrane",
@@ -755,6 +947,14 @@ exifwatermark встраивает матовую полосу внизу сни
   exifwatermark --lang zh_TW add --help
   exifwatermark --lang fr_CA add --help
 
+Ключевые опции (см. также: add --help):
+  -o, --output FILE     Путь результата (один файл); иначе *_watermarked.*
+  --font PATH|FAMILY    Шрифт слева/справа (напр. \"Cascadia Code\")
+  --font-brand …        Шрифт текста бренда без логотипа (напр. \"Fira Code\")
+  --logo FILE           Логотип в центре; иначе авто <Make>.png
+  --opacity 0.0–1.0     Сила тёмного слоя (по умолч. 0.7; 0.5 светлее)
+  --blur-radius N       Множитель размытия (по умолч. 3; 0=выкл.)
+
 Переменные:
   EXIFWATERMARK_LANG   Язык (en_US|en_GB|zh_CN|zh_TW|zh_HK|fr_FR|fr_CA|ru_RU|…)
   LANG / LC_MESSAGES   Если --lang не задан
@@ -772,7 +972,9 @@ exifwatermark встраивает матовую полосу внизу сни
   fr, fr-FR → французский (Франция/ЕС); fr-CA → французский (Канада)\n\
   ru, ru-RU → русский",
         "cmd.add" => "Добавить матовый EXIF-водяной знак",
-        "cmd.add.long" => "Встраивает полноширинную панель и текст/логотип без изменения размера холста.",
+        "cmd.add.long" => "\
+Встраивает полноширинную панель и текст/логотип без изменения размера холста.\n\
+Частые флаги: --font / --font-brand / --logo, --opacity / --blur-radius, -o.",
         "cmd.remove" => "Убрать нижнюю панель (обрезка) и при необходимости EXIF",
         "cmd.remove.long" => "Обрезает border_height пикселей снизу и может удалить теги водяного знака.",
         "cmd.show" => "Показать поля EXIF",
@@ -783,26 +985,56 @@ exifwatermark встраивает матовую полосу внизу сни
         "add.border_top.long" => "Устаревший режим расширения. Встроенная панель игнорирует.",
         "add.border_side" => "Горизонтальные поля зон (0 = авто)",
         "add.border_side.long" => "Отступ слева/справа. 0 ≈ 12% высоты панели.",
-        "add.font" => "Шрифт текста: путь или имя семейства",
-        "add.font.long" => "Для модели и параметров. Путь .ttf/.otf или имя из --list-fonts.",
-        "add.font_brand" => "Шрифт бренда в центре",
-        "add.font_brand.long" => "Если нет --logo. По умолчанию с засечками.",
+        "add.font" => "--font: шрифт текста (путь или семейство; иначе авто CJK/sans)",
+        "add.font.long" => "\
+ЛЕВАЯ зона (модель) и ПРАВАЯ (экспозиция + дата).\n\
+Принимает:\n\
+  • файл .ttf / .otf / .ttc\n\
+  • имя семейства из --list-fonts (напр. \"Cascadia Code\", \"Noto Sans CJK SC\")\n\
+Без флага → системный sans с поддержкой CJK по возможности.\n\
+Не влияет на центр (--font-brand) и на нарисованный --logo.\n\
+Пример: --font \"Cascadia Code\"",
+        "add.font_brand" => "--font-brand: шрифт текста бренда в центре (по умолчанию с засечками)",
+        "add.font_brand.long" => "\
+ЦЕНТР, когда логотип не нарисован (текст SONY / Nikon…).\n\
+Как --font: путь или имя (напр. \"Fira Code\").\n\
+Если --logo (или авто <Brand>.png) успешен — флаг не используется.\n\
+Без флага → предпочтительно с засечками.\n\
+Пример: --font-brand \"Fira Code\"",
         "add.font_size" => "Базовый кегль (≤16 ⇒ авто по ширине)",
         "add.font_size.long" => "≤16: ≈ ширина/48 (20–80). >16: базовый размер в пикселях.",
         "add.font_size_brand" => "Кегль текста бренда",
         "add.font_size_brand.long" => "Опционально для центра. Игнорируется при логотипе.",
-        "add.logo" => "Файл логотипа (PNG/WebP). Иначе <Brand>.png в CWD",
-        "add.logo.long" => "Логотип с альфой (напр. Nikon.png). Иначе поиск по Make EXIF.",
+        "add.logo" => "--logo: логотип в центре (PNG/WebP); иначе авто <Brand>.png",
+        "add.logo.long" => "\
+Логотип в ЦЕНТРЕ. Желателен PNG/WebP с альфой.\n\
+Пример: --logo Nikon.png\n\
+Без флага — поиск в CWD и рядом с бинарём по Make EXIF\n\
+(Nikon.png, SONY.png, …). Иначе текст бренда через --font-brand.\n\
+--logo-tint перекрашивает RGB в --text-color (альфа сохраняется).",
         "add.logo_tint" => "Перекрасить логотип в --text-color",
         "add.logo_tint.long" => "RGB логотипа → цвет текста, альфа сохраняется.",
         "add.color" => "Цвет сплошной рамки (hex), по умолчанию #000000",
         "add.color.long" => "Устаревший параметр; матовость даёт размытие.",
         "add.text_color" => "Цвет текста (hex), по умолчанию #ffffff",
         "add.text_color.long" => "Цвет модели / бренда / параметров / даты.",
-        "add.opacity" => "Сила затемнения 0.0–1.0 (по умолчанию 0.7)",
-        "add.opacity.long" => "Насколько тёмный слой кроет размытие.",
-        "add.blur_radius" => "Множитель размытия (по умолчанию 3; 0 = нет)",
-        "add.blur_radius.long" => "Масштабирует авто-sigma. 3 — нейтрально; 0 отключает.",
+        "add.opacity" => "--opacity: сила тёмного слоя 0.0–1.0 (по умолчанию 0.7)",
+        "add.opacity.long" => "\
+Насколько тёмный слой кроет размытую полосу (0.0–1.0, по умолчанию 0.7).\n\
+Панель непрозрачна (RGB); параметр только балансирует слой vs размытие.\n\
+  • 0.3–0.5 → светлее, больше видно размытие (напр. --opacity 0.5)\n\
+  • 0.7     → тёмный frost в стиле Sony (по умолчанию)\n\
+  • 0.9–1.0 → почти чёрная полоса, макс. контраст текста\n\
+С --blur-radius: сначала размытие, потом затемнение.",
+        "add.blur_radius" => "--blur-radius: множитель размытия (по умолчанию 3; 0 = нет)",
+        "add.blur_radius.long" => "\
+Масштабирует авто-sigma от высоты панели (3 = нейтрально).\n\
+Конвейер: низ кадра → даунскейл → Gaussian → апскейл → тёмный слой (--opacity).\n\
+  • 0 → без размытия (почти сплошная полоса)\n\
+  • 2 → чуть резче (часто с --opacity 0.5)\n\
+  • 3 → мягкое стекло по умолчанию\n\
+  • 5+ → сильнее и медленнее\n\
+Пример: --blur-radius 2",
         "add.format" => "Формат вывода: jpg|png|webp",
         "add.format.long" => "Принудительный кодек. Иначе расширение -o / входа.",
         "add.overwrite" => "Перезаписать входной файл",
@@ -811,8 +1043,13 @@ exifwatermark встраивает матовую полосу внизу сни
         "add.exif.long" => "После пикселей пишет Make/Model/… через little_exif.",
         "add.recursive" => "Рекурсия по подкаталогам",
         "add.recursive.long" => "Обработать все поддерживаемые снимки в дереве.",
-        "add.output" => "Путь вывода (один файл)",
-        "add.output.long" => "Явный выход. В пакетном режиме игнорируется.",
+        "add.output" => "-o/--output: путь результата (только один файл)",
+        "add.output.long" => "\
+Явный путь вывода для одного входного файла.\n\
+  • Без --format расширение выбирает кодек (.png / .jpg / .webp…)\n\
+  • Без -o и без --overwrite → <имя>_watermarked.<ext> рядом со входом\n\
+  • Пакет/каталог: игнорируется (*_watermarked.* или --overwrite)\n\
+Пример: -o out.png",
         "remove.border_height" => "Пикселей обрезать снизу (по умолчанию 40)",
         "remove.border_height.long" => "Должно совпадать с высотой при добавлении.",
         "remove.exif" => "Также удалить EXIF водяного знака",

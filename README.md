@@ -59,7 +59,7 @@ exifwatermark photo.jpg add
 exifwatermark photo.jpg add -o out.png \
   --opacity 0.5 --blur-radius 2 \
   --font "Cascadia Code" --font-brand "Fira Code" \
-  --logo Nikon.png
+  --logo logo/Nikon.png
 
 # 批量 / 递归 / 覆盖
 exifwatermark ./photos add -r --overwrite
