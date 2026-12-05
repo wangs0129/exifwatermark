@@ -1,0 +1,35 @@
+# Dependencies & tooling (apps/gui only)
+node_modules/
+.npm/
+.pnpm-store/
+
+# SvelteKit / Vite
+.svelte-kit/
+build/
+dist/
+.vite/
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+
+# Env / local
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# Package / test leftovers
+/package
+coverage/
+*.log
+
+# Tauri local (workspace still uses root target/; keep src-tauri/target out if created)
+src-tauri/target/
+src-tauri/gen/
+src-tauri/WixTools/
+*.app
+*.dmg
+*.msi
+*.exe
+*.AppImage
+*.deb
+*.rpm

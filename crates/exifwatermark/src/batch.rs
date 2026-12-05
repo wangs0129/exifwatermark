@@ -1,16 +1,21 @@
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-use crate::cli::AddArgs;
 use crate::error::{AppError, AppResult};
-use crate::watermark;
+use crate::watermark::{self, OutputOptions, WatermarkOpts};
 
 /// Find all image files in a path (file or directory)
 pub fn find_images(path: &Path, recursive: bool) -> AppResult<Vec<PathBuf>> {
-    let extensions = ["jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "nef", "cr2", "raw"];
+    let extensions = [
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "nef", "cr2", "raw",
+    ];
 
     if path.is_file() {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
         if extensions.contains(&ext.as_str()) {
             return Ok(vec![path.to_path_buf()]);
         }
@@ -45,16 +50,14 @@ pub fn find_images(path: &Path, recursive: bool) -> AppResult<Vec<PathBuf>> {
                 }
             }
         }
-    } else {
-        if let Ok(entries) = std::fs::read_dir(path) {
-            for entry in entries.filter_map(|e| e.ok()) {
-                let file_path = entry.path();
-                if file_path.is_file() {
-                    if let Some(ext) = file_path.extension() {
-                        let ext_str = ext.to_string_lossy().to_lowercase();
-                        if extensions.contains(&ext_str.as_str()) {
-                            images.push(file_path.to_path_buf());
-                        }
+    } else if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let file_path = entry.path();
+            if file_path.is_file() {
+                if let Some(ext) = file_path.extension() {
+                    let ext_str = ext.to_string_lossy().to_lowercase();
+                    if extensions.contains(&ext_str.as_str()) {
+                        images.push(file_path.to_path_buf());
                     }
                 }
             }
@@ -65,62 +68,60 @@ pub fn find_images(path: &Path, recursive: bool) -> AppResult<Vec<PathBuf>> {
     Ok(images)
 }
 
-/// Process multiple files with add command
-pub fn batch_add(files: &[PathBuf], args: &AddArgs) -> AppResult<ProcessingStats> {
+/// Process multiple files; does not print (shells handle logging).
+pub fn batch_add(
+    files: &[PathBuf],
+    opts: &WatermarkOpts,
+    output: &OutputOptions,
+) -> AppResult<ProcessingStats> {
     let mut stats = ProcessingStats::new();
 
     for file in files {
         stats.total += 1;
-        println!("Processing: {}", file.display());
-
-        match process_single_add(file, args) {
+        match process_single_add(file, opts, output) {
             Ok(output_path) => {
                 stats.success += 1;
-                println!("  → Saved to: {}", output_path.display());
+                stats.outputs.push(output_path);
             }
             Err(e) => {
                 stats.failed += 1;
-                eprintln!("  ✗ Error: {}", e);
+                stats.errors.push((file.clone(), e.to_string()));
             }
         }
     }
 
-    println!("\nSummary: {} total, {} succeeded, {} failed",
-        stats.total, stats.success, stats.failed);
-
     Ok(stats)
 }
 
-pub fn process_single_add(input: &Path, args: &AddArgs) -> AppResult<PathBuf> {
-    let output = determine_output_path(input, args)?;
-    watermark::add_watermark(input, &output, args)?;
-    Ok(output)
+pub fn process_single_add(
+    input: &Path,
+    opts: &WatermarkOpts,
+    output: &OutputOptions,
+) -> AppResult<PathBuf> {
+    let out = determine_output_path(input, output)?;
+    watermark::add_watermark_with_opts(input, &out, opts, output.write_exif)?;
+    Ok(out)
 }
 
-fn determine_output_path(input: &Path, args: &AddArgs) -> AppResult<PathBuf> {
-    // Explicit output path takes priority
-    if let Some(ref output) = args.output {
-        return Ok(output.clone());
+fn determine_output_path(input: &Path, output: &OutputOptions) -> AppResult<PathBuf> {
+    if let Some(ref path) = output.output {
+        return Ok(path.clone());
     }
 
-    // Overwrite mode
-    if args.overwrite {
+    if output.overwrite {
         return Ok(input.to_path_buf());
     }
 
-    // Default: append _watermarked before extension
-    let stem = input.file_stem()
+    let stem = input
+        .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("output");
-    let ext = input.extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("jpg");
-
-    // If format override is specified, use that
-    let final_ext = args.format.as_deref().unwrap_or(ext);
+    let ext = input.extension().and_then(|e| e.to_str()).unwrap_or("jpg");
+    let final_ext = output.format.as_deref().unwrap_or(ext);
 
     let output_name = format!("{}_watermarked.{}", stem, final_ext);
-    let output_dir = input.parent()
+    let output_dir = input
+        .parent()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
 
@@ -132,6 +133,8 @@ pub struct ProcessingStats {
     pub total: usize,
     pub success: usize,
     pub failed: usize,
+    pub outputs: Vec<PathBuf>,
+    pub errors: Vec<(PathBuf, String)>,
 }
 
 impl ProcessingStats {

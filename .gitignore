@@ -1,1 +1,6 @@
 /target
+**/target
+*.log
+.DS_Store
+
+# GUI ignores live in apps/gui/.gitignore (node_modules, build, .svelte-kit, …)

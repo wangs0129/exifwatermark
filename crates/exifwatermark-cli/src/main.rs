@@ -1,11 +1,5 @@
-mod batch;
 mod cli;
-mod error;
-mod exif;
-mod font;
 mod i18n;
-mod tests;
-mod watermark;
 
 use std::path::PathBuf;
 
@@ -13,10 +7,13 @@ use anyhow::Context;
 use clap::{CommandFactory, FromArgMatches};
 
 use cli::{Cli, Commands};
+use exifwatermark::batch;
+use exifwatermark::exif;
+use exifwatermark::font;
+use exifwatermark::watermark::{OutputOptions, WatermarkOpts, WatermarkSettings};
 use i18n::t;
 
 fn main() -> anyhow::Result<()> {
-    // Resolve UI language before building help / parsing (--lang peeked from argv)
     i18n::set_lang(i18n::detect_lang());
 
     let cmd = i18n::localize_command(Cli::command());
@@ -63,6 +60,32 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn settings_from_add(args: &cli::AddArgs) -> WatermarkSettings {
+    WatermarkSettings {
+        border_height: args.border_height,
+        border_side: args.border_side,
+        font: args.font.clone(),
+        font_brand: args.font_brand.clone(),
+        font_size: args.font_size,
+        font_size_brand: args.font_size_brand,
+        logo: args.logo.clone(),
+        logo_tint: args.logo_tint,
+        color: args.color.clone(),
+        text_color: args.text_color.clone(),
+        opacity: args.opacity,
+        blur_radius: args.blur_radius,
+    }
+}
+
+fn output_from_add(args: &cli::AddArgs) -> OutputOptions {
+    OutputOptions {
+        output: args.output.clone(),
+        overwrite: args.overwrite,
+        format: args.format.clone(),
+        write_exif: args.exif,
+    }
+}
+
 fn run_command(command: Commands, input_path: &PathBuf) -> anyhow::Result<()> {
     match command {
         Commands::Add(args) => {
@@ -74,11 +97,22 @@ fn run_command(command: Commands, input_path: &PathBuf) -> anyhow::Result<()> {
                 std::process::exit(1);
             }
 
+            let opts = WatermarkOpts::from_settings(&settings_from_add(&args))
+                .map_err(|e| anyhow::anyhow!("{}", e))?;
+            let output = output_from_add(&args);
+
             if files.len() == 1 {
-                let output = batch::process_single_add(&files[0], &args)?;
-                println!("{}: {}", t("msg.watermark_added"), output.display());
+                let out = batch::process_single_add(&files[0], &opts, &output)
+                    .map_err(|e| anyhow::anyhow!("{}", e))?;
+                println!("{}: {}", t("msg.watermark_added"), out.display());
             } else {
-                batch::batch_add(&files, &args).context(t("msg.batch_failed"))?;
+                for path in &files {
+                    println!("Processing: {}", path.display());
+                    match batch::process_single_add(path, &opts, &output) {
+                        Ok(out) => println!("  → Saved to: {}", out.display()),
+                        Err(e) => eprintln!("  ✗ Error: {}", e),
+                    }
+                }
             }
         }
         Commands::Remove(args) => {
@@ -167,7 +201,7 @@ fn remove_watermark_file(path: &PathBuf, args: &cli::RemoveArgs) -> anyhow::Resu
     println!("  → {}: {}", t("msg.saved_cropped"), output_path.display());
 
     if args.exif {
-        crate::exif::remove_exif_tags(&output_path).context("Failed to remove EXIF tags")?;
+        exif::remove_exif_tags(&output_path).context("Failed to remove EXIF tags")?;
         println!("  → {}", t("msg.exif_removed"));
     }
 
@@ -175,58 +209,58 @@ fn remove_watermark_file(path: &PathBuf, args: &cli::RemoveArgs) -> anyhow::Resu
 }
 
 fn show_exif_for_path(path: &std::path::Path, args: &cli::ShowArgs) -> anyhow::Result<()> {
-    let exif = crate::exif::read_exif(path).context(t("msg.read_exif_failed"))?;
+    let data = exif::read_exif(path).context(t("msg.read_exif_failed"))?;
 
     if args.json {
-        let json = serde_json::to_string_pretty(&exif).context("Failed to serialize EXIF as JSON")?;
+        let json = serde_json::to_string_pretty(&data).context("Failed to serialize EXIF as JSON")?;
         println!("{}", json);
     } else if let Some(ref fields) = args.field {
         for field in fields.split(',') {
             let field = field.trim();
             match field {
-                "make" => println!("Make: {:?}", exif.make),
-                "model" => println!("Model: {:?}", exif.model),
-                "lens" => println!("Lens: {:?}", exif.lens_model),
-                "aperture" => println!("Aperture: {:?}", exif.f_number),
-                "focal_length" => println!("Focal Length: {:?}", exif.focal_length),
-                "shutter" => println!("Shutter: {:?}", exif.exposure_time),
-                "iso" => println!("ISO: {:?}", exif.iso_speed),
-                "date" => println!("Date: {:?}", exif.date_time_original),
+                "make" => println!("Make: {:?}", data.make),
+                "model" => println!("Model: {:?}", data.model),
+                "lens" => println!("Lens: {:?}", data.lens_model),
+                "aperture" => println!("Aperture: {:?}", data.f_number),
+                "focal_length" => println!("Focal Length: {:?}", data.focal_length),
+                "shutter" => println!("Shutter: {:?}", data.exposure_time),
+                "iso" => println!("ISO: {:?}", data.iso_speed),
+                "date" => println!("Date: {:?}", data.date_time_original),
                 _ => eprintln!("  {}: {}", t("msg.unknown_field"), field),
             }
         }
     } else {
         println!("{}: {}", t("msg.exif_header"), path.display());
         println!("─────────────────────────────");
-        if let Some(ref make) = exif.make {
+        if let Some(ref make) = data.make {
             println!("  Make:       {}", make);
         }
-        if let Some(ref model) = exif.model {
+        if let Some(ref model) = data.model {
             println!("  Model:      {}", model);
         }
-        if let Some(ref lens) = exif.lens_model {
+        if let Some(ref lens) = data.lens_model {
             println!("  Lens:       {}", lens);
         }
-        if let Some(ref aperture) = exif.f_number {
+        if let Some(ref aperture) = data.f_number {
             println!("  Aperture:   f/{}", aperture);
         }
-        if let Some(ref fl) = exif.focal_length {
+        if let Some(ref fl) = data.focal_length {
             let num = fl.split(' ').next().unwrap_or(fl);
             println!("  Focal Len:  {}mm", num);
         }
-        if let Some(ref shutter) = exif.exposure_time {
+        if let Some(ref shutter) = data.exposure_time {
             println!(
                 "  Shutter:    {}",
                 exif::format_shutter_speed_display(shutter)
             );
         }
-        if let Some(ref iso) = exif.iso_speed {
+        if let Some(ref iso) = data.iso_speed {
             println!("  ISO:        {}", iso);
         }
-        if let Some(ref date) = exif.date_time_original {
+        if let Some(ref date) = data.date_time_original {
             println!("  Date:       {}", date);
         }
-        if exif.make.is_none() && exif.model.is_none() && exif.lens_model.is_none() {
+        if data.make.is_none() && data.model.is_none() && data.lens_model.is_none() {
             println!("  {}", t("msg.no_exif"));
         }
     }

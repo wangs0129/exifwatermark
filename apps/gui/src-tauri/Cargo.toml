@@ -1,0 +1,22 @@
+[package]
+name = "exifwatermark-gui"
+version = "0.4.0"
+description = "Tauri GUI for EXIF frosted-glass watermarks"
+authors = ["wangs0129"]
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "exifwatermark_gui_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+exifwatermark = { path = "../../../crates/exifwatermark" }
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

@@ -1,33 +1,72 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ab_glyph::{point, Font, PxScale, ScaleFont};
 use image::{DynamicImage, Rgba};
+use serde::{Deserialize, Serialize};
 
-use crate::cli::AddArgs;
 use crate::error::{AppError, AppResult};
 use crate::exif::ExifData;
 use crate::font;
 
-/// Watermark options extracted from CLI args (also the future GUI/lib entry shape).
+/// Clap-/UI-free watermark settings (shared by CLI and GUI).
+#[derive(Debug, Clone)]
 pub struct WatermarkOpts {
     pub border_bottom: u32,
     /// Horizontal inset for the three zones (0 = auto from panel height)
     pub border_side: u32,
-    pub font_path: std::path::PathBuf,
-    pub font_brand_path: std::path::PathBuf,
+    pub font_path: PathBuf,
+    pub font_brand_path: PathBuf,
     pub font_size: u32,
     pub font_size_brand: Option<u32>,
     /// Explicit logo path from --logo (auto-resolve happens later with EXIF make)
-    pub logo: Option<std::path::PathBuf>,
+    pub logo: Option<PathBuf>,
     pub logo_tint: bool,
     pub text_color: Rgba<u8>,
     pub opacity: f32,
     pub blur_radius: u32,
 }
 
+/// Serializable settings used to build [`WatermarkOpts`] (fonts resolved here).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WatermarkSettings {
+    pub border_height: u32,
+    pub border_side: Option<u32>,
+    pub font: Option<String>,
+    pub font_brand: Option<String>,
+    pub font_size: u32,
+    pub font_size_brand: Option<u32>,
+    pub logo: Option<PathBuf>,
+    pub logo_tint: bool,
+    /// Legacy solid fill; validated but unused by embedded frost
+    pub color: String,
+    pub text_color: String,
+    pub opacity: f32,
+    pub blur_radius: u32,
+}
+
+impl Default for WatermarkSettings {
+    fn default() -> Self {
+        Self {
+            border_height: 0,
+            border_side: None,
+            font: None,
+            font_brand: None,
+            font_size: 12,
+            font_size_brand: None,
+            logo: None,
+            logo_tint: false,
+            color: "#000000".into(),
+            text_color: "#ffffff".into(),
+            opacity: 0.7,
+            blur_radius: 3,
+        }
+    }
+}
+
 impl WatermarkOpts {
     /// Parse hex color string to Rgba
-    pub(crate) fn parse_hex_color(hex: &str) -> AppResult<Rgba<u8>> {
+    pub fn parse_hex_color(hex: &str) -> AppResult<Rgba<u8>> {
         let hex = hex.trim_start_matches('#');
         if hex.len() != 6 && hex.len() != 8 {
             return Err(AppError::FormatError(format!(
@@ -57,39 +96,48 @@ impl WatermarkOpts {
         Ok(Rgba([r, g, b, a]))
     }
 
-    /// Create WatermarkOpts from CLI AddArgs
-    pub fn from_args(args: &AddArgs) -> AppResult<Self> {
-        let font_path = font::resolve_font(args.font.as_deref())?;
+    /// Resolve fonts and colours from UI/CLI settings.
+    pub fn from_settings(s: &WatermarkSettings) -> AppResult<Self> {
+        let font_path = font::resolve_font(s.font.as_deref())?;
         let font_brand_path =
-            font::resolve_brand_font(args.font_brand.as_deref(), &font_path)?;
-        // `--color` is a legacy no-op (embedded frost ignores solid fill); still
-        // validate if present so bad hex fails early.
-        let _ = Self::parse_hex_color(&args.color)?;
-        let text_color = Self::parse_hex_color(&args.text_color)?;
+            font::resolve_brand_font(s.font_brand.as_deref(), &font_path)?;
+        let _ = Self::parse_hex_color(&s.color)?;
+        let text_color = Self::parse_hex_color(&s.text_color)?;
 
         Ok(WatermarkOpts {
-            border_bottom: args.border_height, // 0 = auto (resolved later)
-            border_side: args.border_side.unwrap_or(0), // 0 = auto from bottom
+            border_bottom: s.border_height,
+            border_side: s.border_side.unwrap_or(0),
             font_path,
             font_brand_path,
-            font_size: args.font_size,
-            font_size_brand: args.font_size_brand,
-            logo: args.logo.clone(),
-            logo_tint: args.logo_tint,
+            font_size: s.font_size,
+            font_size_brand: s.font_size_brand,
+            logo: s.logo.clone(),
+            logo_tint: s.logo_tint,
             text_color,
-            opacity: args.opacity,
-            blur_radius: args.blur_radius,
+            opacity: s.opacity,
+            blur_radius: s.blur_radius,
         })
     }
 }
 
-/// CLI entry: parse `AddArgs` then watermark.
-pub fn add_watermark(input: &Path, output: &Path, args: &AddArgs) -> AppResult<()> {
-    let opts = WatermarkOpts::from_args(args)?;
-    add_watermark_with_opts(input, output, &opts, args.exif)
+/// Output path / EXIF write options for a single add job.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputOptions {
+    pub output: Option<PathBuf>,
+    pub overwrite: bool,
+    pub format: Option<String>,
+    pub write_exif: bool,
 }
 
-/// Core pipeline used by CLI (and later GUI): opts are clap-free.
+impl OutputOptions {
+    pub fn with_exif(mut self, write_exif: bool) -> Self {
+        self.write_exif = write_exif;
+        self
+    }
+}
+
+/// Core pipeline: clap-free; used by CLI and GUI.
 pub fn add_watermark_with_opts(
     input: &Path,
     output: &Path,
@@ -298,8 +346,8 @@ fn draw_sony_panel(
     let sample_y = panel_y.saturating_sub(pad);
     let sample_h = img_h - sample_y;
 
-    let rgba = img.to_rgba8();
-    let sample = image::imageops::crop_imm(&rgba, 0, sample_y, img_w, sample_h).to_image();
+    // Only copy the bottom strip — avoid cloning a full 20–30MP frame.
+    let sample = img.crop_imm(0, sample_y, img_w, sample_h).to_rgba8();
 
     // Sigma scales with panel height; `--blur-radius` (default 3) is a multiplier.
     // Frosted glass needs a large effective radius — panel_h * ~1.2 is a good baseline.
@@ -311,20 +359,18 @@ fn draw_sony_panel(
     };
 
     let blurred = if sigma > 0.0 {
-        // Large-radius frosted look: aggressive downscale → blur → upscale
-        // (cheaper than a huge Gaussian, and reads more like glass)
-        let scale = (sigma / 2.5).clamp(4.0, 20.0);
+        // One downscale → blur → upscale pass (was two; ~2× cheaper on large photos).
+        // Cap working width so 4K/6K portraits stay responsive.
+        let max_work_w = 960.0_f32;
+        let scale = ((img_w as f32) / max_work_w)
+            .max(sigma / 2.5)
+            .clamp(4.0, 32.0);
         let small_w = ((img_w as f32) / scale).round().max(1.0) as u32;
         let small_h = ((sample_h as f32) / scale).round().max(1.0) as u32;
         let small = image::imageops::resize(&sample, small_w, small_h, FilterType::Triangle);
-        let small_sigma = (sigma / scale).clamp(1.2, 10.0);
+        let small_sigma = (sigma / scale).clamp(1.0, 8.0);
         let blurred_small = image::imageops::blur(&small, small_sigma);
-        // Second pass at half-res for smoother frost
-        let mid_w = ((img_w as f32) / (scale * 0.45).max(2.0)).round().max(1.0) as u32;
-        let mid_h = ((sample_h as f32) / (scale * 0.45).max(2.0)).round().max(1.0) as u32;
-        let mid = image::imageops::resize(&blurred_small, mid_w, mid_h, FilterType::Triangle);
-        let mid_blur = image::imageops::blur(&mid, 1.5);
-        image::imageops::resize(&mid_blur, img_w, sample_h, FilterType::Triangle)
+        image::imageops::resize(&blurred_small, img_w, sample_h, FilterType::Triangle)
     } else {
         sample
     };
@@ -360,7 +406,7 @@ fn draw_sony_panel(
         };
 
         for x in 0..img_w {
-            let orig = rgba.get_pixel(x, gy).0;
+            let orig = img.get_pixel(x, gy).0;
             let b = blurred.get_pixel(x.min(blurred.width() - 1), src_y).0;
 
             // Mild saturation boost on the blur so color blobs stay vivid under wash
@@ -674,15 +720,18 @@ fn render_sony_watermark(
     let mut brand_scale = scale_for_visual_height(&brand_font, brand_px);
     let mut right_scale = scale_for_visual_height(&body_font, right_px);
 
-    // Width fit only — never shrink below ~90% of the panel-derived size
+    // Shrink until the line fits the zone. Portrait frames are narrow; a 90%
+    // floor left params like "… ISO800" spilling past the right edge.
     let fit = |font: &ab_glyph::FontVec, text: &str, scale: &mut PxScale, max_w: f32, px: &mut f32| {
-        if text.is_empty() {
+        if text.is_empty() || max_w <= 1.0 {
             return;
         }
-        let floor = (*px * 0.90).max(16.0);
-        while *px > floor && scaled_glyphs_total_width(font, text, *scale) > max_w {
-            *px *= 0.95;
+        let floor = 11.0_f32;
+        let mut guard = 0;
+        while *px > floor && scaled_glyphs_total_width(font, text, *scale) > max_w && guard < 48 {
+            *px *= 0.92;
             *scale = scale_for_visual_height(font, *px);
+            guard += 1;
         }
     };
 
@@ -817,11 +866,18 @@ fn draw_text_in_box(
     let text_w = scaled_glyphs_total_width(font, text, scale);
     let (ink_min_y, ink_max_y, _h) = latin_cap_bounds(font, scale);
     let ink_center = (ink_min_y + ink_max_y) * 0.5;
+    let max_x = box_x as f32 + box_w as f32;
 
     let start_x = match alignment {
         TextAlignment::Left => box_x as f32,
-        TextAlignment::Center => box_x as f32 + ((box_w as f32 - text_w) * 0.5).max(0.0),
-        TextAlignment::Right => (box_x as f32 + box_w as f32 - text_w).max(box_x as f32),
+        TextAlignment::Center => {
+            if text_w >= box_w as f32 {
+                box_x as f32
+            } else {
+                box_x as f32 + (box_w as f32 - text_w) * 0.5
+            }
+        }
+        TextAlignment::Right => (max_x - text_w).clamp(box_x as f32, max_x),
     };
     // Baseline so Latin ink is vertically centered in the panel
     let box_center = box_y as f32 + box_h as f32 * 0.5;
@@ -870,10 +926,18 @@ fn draw_two_line_in_box(
 
     let place_x = |text: &str, scale: PxScale| -> f32 {
         let tw = scaled_glyphs_total_width(font, text, scale);
+        let max_x = box_x as f32 + box_w as f32;
         match alignment {
             TextAlignment::Left => box_x as f32,
-            TextAlignment::Center => box_x as f32 + ((box_w as f32 - tw) * 0.5).max(0.0),
-            TextAlignment::Right => (box_x as f32 + box_w as f32 - tw).max(box_x as f32),
+            TextAlignment::Center => {
+                if tw >= box_w as f32 {
+                    box_x as f32
+                } else {
+                    box_x as f32 + (box_w as f32 - tw) * 0.5
+                }
+            }
+            // Keep the right edge inside the box even if still slightly wide
+            TextAlignment::Right => (max_x - tw).clamp(box_x as f32, max_x),
         }
     };
 

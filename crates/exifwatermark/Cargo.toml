@@ -1,0 +1,23 @@
+[package]
+name = "exifwatermark"
+version = "0.4.0"
+edition = "2021"
+description = "EXIF frosted-glass watermark core library"
+authors = ["wangs0129"]
+license = "GPL-3.0-or-later"
+repository = "https://github.com/wangs0129/exifwatermark"
+
+[dependencies]
+image = { version = "0.25", features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
+ab_glyph = "0.2"
+ab_glyph_rasterizer = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+walkdir = "2.5"
+tempfile = "3"
+regex = "1"
+little_exif = "0.6"
+rawler = "0.7"
+fontdb = "0.16"

@@ -1,8 +1,8 @@
 # exifwatermark
 
-为照片添加 **EXIF 信息水印** 的命令行工具：在图片底部嵌入全宽毛玻璃面板，并以三区布局展示机身型号、品牌 Logo/文字、曝光参数与拍摄时间。可选将相同信息写回文件 EXIF。
+为照片添加 **EXIF 信息水印**：在图片底部嵌入全宽毛玻璃面板，三区布局展示机身型号、品牌 Logo/文字、曝光参数与拍摄时间。可选写回 EXIF。
 
-**纯 Rust**，跨平台，无需 `exiftool` / ImageMagick。
+**纯 Rust** 核心库 + **CLI** / **Tauri+Svelte GUI** 薄壳并存，跨平台，无需 `exiftool` / ImageMagick。
 
 ## 功能概览
 
@@ -25,16 +25,30 @@ sudo apt install fonts-noto-cjk        # Debian/Ubuntu
 sudo dnf install google-noto-cjk-fonts # Fedora
 ```
 
-### 编译
+### 编译 CLI
 
 ```bash
-cargo build --release
+cargo build -p exifwatermark-cli --release
 ./target/release/exifwatermark --help
+```
+
+### GUI（Tauri + Svelte）
+
+与 CLI **分开发布**；共用 `crates/exifwatermark` 库。
+
+```bash
+cd apps/gui
+npm install
+npm run tauri dev      # 开发
+npm run tauri build    # 桌面安装包
 ```
 
 ### 预编译包
 
-[GitHub Releases](https://github.com/wangs0129/exifwatermark/releases)：Linux / macOS / Windows（x86_64、aarch64）。
+[GitHub Releases](https://github.com/wangs0129/exifwatermark/releases)（当前 **v0.4.0**）：
+
+- **CLI**：Linux / macOS / Windows（x86_64、aarch64）压缩包
+- **GUI**：Linux（`.deb` / `.rpm` / AppImage）、Windows（`.msi`）、macOS（`.dmg`）
 
 ## 用法
 
@@ -158,17 +172,12 @@ export EXIFWATERMARK_LANG=zh_HK
 ## 架构
 
 ```
-src/
-├── main.rs       # 入口、子命令、i18n 接入
-├── cli.rs        # clap 参数
-├── i18n.rs       # en / zh / fr / ru 文案与 locale 解析
-├── watermark.rs  # 毛玻璃面板 + 三区文字/Logo + RAW
-├── exif.rs       # little_exif 读写
-├── font.rs       # fontdb 字体解析
-├── batch.rs      # 批量
-├── error.rs
-└── tests.rs
+crates/exifwatermark/      # 共享库（无 clap）
+crates/exifwatermark-cli/  # CLI 薄壳 → bin: exifwatermark
+apps/gui/                  # Tauri 2 + Svelte 薄壳
 ```
+
+CLI 与 GUI 都通过 `WatermarkSettings` → `add_watermark_with_opts` 调库，互不调用。
 
 ## 依赖（核心）
 
@@ -178,7 +187,8 @@ src/
 | `rawler` | RAW 解码 |
 | `fontdb` / `ab_glyph` | 字体与渲染 |
 | `image` | 编解码 / 模糊 |
-| `clap` | CLI |
+| `clap` | 仅 CLI |
+| `tauri` | 仅 GUI |
 
 ## 许可证
 
