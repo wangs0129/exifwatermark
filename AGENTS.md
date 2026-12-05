@@ -145,7 +145,7 @@ cd apps/gui && npm run tauri dev
 2. Push 到 `main` → CI 编 CLI（6 目标）+ GUI（Linux deb/rpm/AppImage、Windows msi、macOS dmg）
 3. GitHub → **Publish release**（带 tag，如 `v0.4.0`）→ `publish-release` 把上述产物挂到 Release
 
-macOS dmg 未签名时，用户可能需右键「打开」。Windows ARM GUI 不在矩阵里（仅 host 三端）。
+macOS 用 `macos-latest`（Apple Silicon）；Intel CLI 在同机交叉编译。dmg 未签名时用户可能需右键「打开」。Windows ARM GUI 不在矩阵里。
 
 ---
 
