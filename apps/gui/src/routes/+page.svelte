@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { open, save } from "@tauri-apps/plugin-dialog";
 
   type Settings = {
@@ -30,6 +31,18 @@
   let fontFilter = $state("");
   let exifPreview = $state("");
   let ready = $state(false);
+  let batchMode = $state(false);
+  let recursive = $state(false);
+  let batchDir = $state("");
+  let batchFiles = $state<string[]>([]);
+  let previewUrl = $state("");
+  let previewHint = $state("");
+  let previewWorking = $state(false);
+  let batchCurrent = $state(0);
+  let batchTotal = $state(0);
+  let batchCurrentName = $state("");
+  let previewSeq = 0;
+  let unlistenBatch: UnlistenFn | undefined;
 
   let settings = $state<Settings>({
     border_height: 0,
@@ -78,10 +91,26 @@
   );
 
   let fileName = $derived(inputPath ? inputPath.split(/[/\\]/).pop() ?? inputPath : "");
+  let previewSource = $derived(batchMode ? batchFiles[0] ?? "" : inputPath);
 
   onMount(() => {
     ready = true;
     void loadFonts();
+    void listen<{
+      current: number;
+      total: number;
+      input: string;
+    }>("batch-progress", (ev) => {
+      batchCurrent = ev.payload.current;
+      batchTotal = ev.payload.total;
+      batchCurrentName = ev.payload.input.split(/[/\\]/).pop() ?? ev.payload.input;
+    }).then((fn) => {
+      unlistenBatch = fn;
+    });
+  });
+
+  onDestroy(() => {
+    unlistenBatch?.();
   });
 
   function n(v: number | string): number {
@@ -105,13 +134,59 @@
 
   async function pickInput() {
     const selected = await open({
-      multiple: false,
-      title: "选择照片",
+      multiple: batchMode,
+      title: batchMode ? "选择多张照片" : "选择照片",
       filters: imageFilters,
     });
     if (typeof selected === "string") {
       inputPath = selected;
+      batchFiles = [selected];
+      batchDir = "";
       void loadExifPreview(selected);
+      void loadPreview(selected);
+    } else if (Array.isArray(selected) && selected.length) {
+      batchFiles = selected;
+      inputPath = selected[0];
+      batchDir = "";
+      void loadExifPreview(selected[0]);
+      void loadPreview(selected[0]);
+    }
+  }
+
+  async function pickFolder() {
+    const selected = await open({
+      directory: true,
+      title: "选择照片文件夹",
+    });
+    if (typeof selected !== "string") return;
+    batchMode = true;
+    batchDir = selected;
+    inputPath = selected;
+    try {
+      batchFiles = await invoke<string[]>("list_batch_images", {
+        path: selected,
+        recursive,
+      });
+      status = `文件夹内 ${batchFiles.length} 张图`;
+      if (batchFiles[0]) {
+        void loadExifPreview(batchFiles[0]);
+        void loadPreview(batchFiles[0]);
+      }
+    } catch (e) {
+      status = `列出图片失败：${e}`;
+    }
+  }
+
+  async function refreshBatchList() {
+    if (!batchDir) return;
+    try {
+      batchFiles = await invoke<string[]>("list_batch_images", {
+        path: batchDir,
+        recursive,
+      });
+      status = `文件夹内 ${batchFiles.length} 张图`;
+    } catch (e) {
+      status = `列出图片失败：${e}`;
     }
   }
 
@@ -159,10 +234,92 @@
   }
 
   function suggestOutputName(): string | undefined {
-    if (!inputPath) return undefined;
+    if (!inputPath || batchMode) return undefined;
     const base = inputPath.replace(/\.[^.]+$/, "");
     return `${base}_watermarked.png`;
   }
+
+  async function pickOutputDir() {
+    const selected = await open({
+      directory: true,
+      title: "选择批量输出目录",
+    });
+    if (typeof selected === "string") outputPath = selected;
+  }
+
+  function settingsPayload() {
+    return {
+      border_height: Math.round(n(settings.border_height)),
+      border_side: Math.round(n(settings.border_side)) || null,
+      font: settings.font.trim() || null,
+      font_brand: settings.font_brand.trim() || null,
+      font_size: Math.round(n(settings.font_size)),
+      font_size_brand:
+        Math.round(n(settings.font_size_brand)) > 0
+          ? Math.round(n(settings.font_size_brand))
+          : null,
+      logo: settings.logo.trim() || null,
+      logo_tint: settings.logo_tint,
+      color: settings.color,
+      text_color: settings.text_color,
+      opacity: n(settings.opacity),
+      blur_radius: Math.round(n(settings.blur_radius)),
+    };
+  }
+
+  async function loadPreview(path: string) {
+    previewWorking = true;
+    try {
+      const r = await invoke<{
+        jpeg_base64: string;
+        width: number;
+        height: number;
+        orig_width: number;
+        orig_height: number;
+      }>("prepare_preview", { path });
+      previewUrl = `data:image/jpeg;base64,${r.jpeg_base64}`;
+      previewHint = `${r.orig_width}×${r.orig_height} · 预览 ${r.width}×${r.height}`;
+      void runPreview();
+    } catch (e) {
+      previewHint = `预览失败：${e}`;
+    } finally {
+      previewWorking = false;
+    }
+  }
+
+  async function runPreview() {
+    if (!previewSource) return;
+    const seq = ++previewSeq;
+    previewWorking = true;
+    try {
+      const r = await invoke<{ jpeg_base64: string }>("preview_watermark", {
+        settings: settingsPayload(),
+      });
+      if (seq !== previewSeq) return;
+      previewUrl = `data:image/jpeg;base64,${r.jpeg_base64}`;
+    } catch {
+      /* cache not ready */
+    } finally {
+      if (seq === previewSeq) previewWorking = false;
+    }
+  }
+
+  $effect(() => {
+    void settings.opacity;
+    void settings.blur_radius;
+    void settings.border_height;
+    void settings.border_side;
+    void settings.font;
+    void settings.font_brand;
+    void settings.font_size;
+    void settings.font_size_brand;
+    void settings.logo;
+    void settings.logo_tint;
+    void settings.text_color;
+    if (!previewSource) return;
+    const t = setTimeout(() => void runPreview(), 130);
+    return () => clearTimeout(t);
+  });
 
   async function loadExifPreview(path: string) {
     try {
@@ -190,41 +347,61 @@
 
   async function runAdd(event: Event) {
     event.preventDefault();
-    if (!inputPath) {
+    if (batchMode) {
+      if (!batchDir && batchFiles.length === 0) {
+        status = "请先选择文件夹或多张图片";
+        return;
+      }
+    } else if (!inputPath) {
       status = "请先选择输入图片";
       return;
     }
     busy = true;
-    status = "Saving…";
-    // Yield a paint so the overlay appears before the heavy invoke
+    status = batchMode ? "批量处理中…" : "Saving…";
+    batchCurrent = 0;
+    batchTotal = batchMode ? batchFiles.length : 1;
     await new Promise((r) => requestAnimationFrame(() => r(null)));
     try {
-      const payload = {
-        border_height: Math.round(n(settings.border_height)),
-        border_side: Math.round(n(settings.border_side)) || null,
-        font: settings.font.trim() || null,
-        font_brand: settings.font_brand.trim() || null,
-        font_size: Math.round(n(settings.font_size)),
-        font_size_brand:
-          Math.round(n(settings.font_size_brand)) > 0
-            ? Math.round(n(settings.font_size_brand))
-            : null,
-        logo: settings.logo.trim() || null,
-        logo_tint: settings.logo_tint,
-        color: settings.color,
-        text_color: settings.text_color,
-        opacity: n(settings.opacity),
-        blur_radius: Math.round(n(settings.blur_radius)),
-      };
-      const result = await invoke<{ output: string }>("add_watermark", {
-        input: inputPath,
-        settings: payload,
-        output: outputPath.trim() || null,
-        overwrite,
-        writeExif,
-        format: format.trim() || null,
-      });
-      status = `已保存：${result.output}`;
+      const payload = settingsPayload();
+      if (batchMode) {
+        const result = batchDir
+          ? await invoke<{ total: number; success: number; failed: number }>(
+              "add_watermark_batch",
+              {
+                input: batchDir,
+                recursive,
+                settings: payload,
+                outputDir: outputPath.trim() || null,
+                overwrite,
+                writeExif,
+                format: format.trim() || null,
+              },
+            )
+          : await invoke<{ total: number; success: number; failed: number }>(
+              "add_watermark_paths",
+              {
+                paths: batchFiles,
+                settings: payload,
+                outputDir: outputPath.trim() || null,
+                overwrite,
+                writeExif,
+                format: format.trim() || null,
+              },
+            );
+        status = `批量完成：成功 ${result.success} / ${result.total}${
+          result.failed ? `，失败 ${result.failed}` : ""
+        }`;
+      } else {
+        const result = await invoke<{ output: string }>("add_watermark", {
+          input: inputPath,
+          settings: payload,
+          output: outputPath.trim() || null,
+          overwrite,
+          writeExif,
+          format: format.trim() || null,
+        });
+        status = `已保存：${result.output}`;
+      }
     } catch (e) {
       status = `错误：${e}`;
     } finally {
@@ -238,10 +415,32 @@
     <div class="hero-inner">
       <p class="eyebrow">exifwatermark</p>
       <h1>毛玻璃 EXIF 水印</h1>
-      <p class="lede">与 CLI 共用同一引擎。选图、调参数，然后保存。</p>
+      <p class="lede">与 CLI 共用同一引擎。预览走降采样缓存，保存才走完整导出。</p>
 
-      <div class="file-card" class:has-file={!!inputPath}>
-        {#if inputPath}
+      <div class="preview-frame" class:empty={!previewUrl}>
+        {#if previewUrl}
+          <img src={previewUrl} alt="水印预览" />
+        {:else}
+          <p>选择图片后显示实时预览</p>
+        {/if}
+        {#if previewWorking}
+          <span class="preview-badge">更新中</span>
+        {/if}
+      </div>
+      {#if previewHint}
+        <p class="preview-hint">{previewHint}</p>
+      {/if}
+
+      <div class="file-card" class:has-file={!!inputPath || batchFiles.length > 0}>
+        <div class="mode-row">
+          <label class="check light"
+            ><input type="checkbox" bind:checked={batchMode} /> 批量</label
+          >
+        </div>
+        {#if batchMode}
+          <p class="file-name">{batchDir || (batchFiles.length ? `${batchFiles.length} 个文件` : "尚未选择")}</p>
+          <p class="exif">{batchFiles.length} 张 · 预览第一张</p>
+        {:else if inputPath}
           <p class="file-name">{fileName}</p>
           {#if exifPreview}
             <p class="exif">{exifPreview}</p>
@@ -250,7 +449,14 @@
           <p class="file-name muted">尚未选择图片</p>
           <p class="exif">支持 JPEG / PNG / WebP / RAW…</p>
         {/if}
-        <button type="button" class="primary" onclick={pickInput}>选择图片…</button>
+        <div class="row wrap">
+          <button type="button" class="primary" onclick={pickInput}
+            >{batchMode ? "选择图片…" : "选择图片…"}</button
+          >
+          {#if batchMode}
+            <button type="button" class="primary" onclick={pickFolder}>选择文件夹…</button>
+          {/if}
+        </div>
       </div>
 
       <p class="status-line" class:busy-text={busy}>{status || "就绪"}</p>
@@ -261,6 +467,16 @@
     <form class="panel" onsubmit={runAdd}>
       <section class="block">
         <h2>文件</h2>
+        {#if batchMode}
+          <label class="check"><input type="checkbox" bind:checked={recursive} onchange={refreshBatchList} /> 递归子目录</label>
+          <label class="field">
+            <span>输出目录</span>
+            <div class="row">
+              <input type="text" bind:value={outputPath} placeholder="可选；默认写在各文件旁边" />
+              <button type="button" onclick={pickOutputDir}>浏览…</button>
+            </div>
+          </label>
+        {:else}
         <label class="field">
           <span>输出路径</span>
           <div class="row">
@@ -268,6 +484,7 @@
             <button type="button" onclick={pickOutput}>另存为…</button>
           </div>
         </label>
+        {/if}
         <label class="field">
           <span>Logo（中区）</span>
           <div class="row">
@@ -414,8 +631,12 @@
         <button type="button" class="ghost" onclick={loadFonts} disabled={fontsLoading || busy}>
           刷新字体
         </button>
-        <button type="submit" class="go" disabled={busy || !inputPath}>
-          {busy ? "Saving…" : "添加水印"}
+        <button
+          type="submit"
+          class="go"
+          disabled={busy || (!batchMode && !inputPath) || (batchMode && batchFiles.length === 0)}
+        >
+          {busy ? (batchMode ? `处理 ${batchCurrent}/${batchTotal}…` : "Saving…") : batchMode ? `批量添加（${batchFiles.length}）` : "添加水印"}
         </button>
       </div>
     </form>
@@ -426,8 +647,12 @@
   <div class="saving" role="status" aria-live="polite">
     <div class="saving-card">
       <div class="pulse" aria-hidden="true"></div>
-      <p>Saving…</p>
-      <p class="saving-sub">大图需要一点时间，界面不会卡死</p>
+      <p>{batchMode ? `批量 ${batchCurrent}/${batchTotal || "…"}` : "Saving…"}</p>
+      <p class="saving-sub">
+        {batchMode
+          ? batchCurrentName || "大图需要一点时间，界面不会卡死"
+          : "大图需要一点时间，界面不会卡死"}
+      </p>
     </div>
   </div>
 {/if}
@@ -481,11 +706,66 @@
   .hero-inner {
     position: relative;
     z-index: 1;
-    max-width: 28rem;
+    max-width: 36rem;
     display: flex;
     flex-direction: column;
     gap: 1rem;
     height: 100%;
+  }
+
+  .preview-frame {
+    position: relative;
+    margin-top: 0.4rem;
+    min-height: 10rem;
+    max-height: 42vh;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+  }
+
+  .preview-frame.empty p {
+    margin: 0;
+    opacity: 0.7;
+    font-size: 0.88rem;
+  }
+
+  .preview-frame img {
+    display: block;
+    max-width: 100%;
+    max-height: 42vh;
+    object-fit: contain;
+  }
+
+  .preview-badge {
+    position: absolute;
+    top: 0.5rem;
+    right: 0.5rem;
+    font-size: 0.72rem;
+    padding: 0.15rem 0.45rem;
+    background: rgba(20, 32, 24, 0.7);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+  }
+
+  .preview-hint {
+    margin: 0;
+    font-size: 0.75rem;
+    opacity: 0.7;
+  }
+
+  .mode-row {
+    display: flex;
+    gap: 0.75rem;
+  }
+
+  .check.light {
+    color: inherit;
+    opacity: 0.9;
+  }
+
+  .row.wrap {
+    flex-wrap: wrap;
   }
 
   .eyebrow {

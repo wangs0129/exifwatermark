@@ -12,6 +12,8 @@
 - **自定义字体**：路径或字体族名（`--font` / `--font-brand`）
 - **RAW**：NEF/CR2/ARW 等经 `rawler` 解码
 - **国际化**：地区文案册 `en-US` / `en-GB` / 简体 / 繁体（`zh_TW`·`zh_HK`）/ `fr-FR` / `fr-CA` / `ru-RU`
+- **GUI 实时预览**：最长边 960 的缓存图上画毛玻璃，不走完整导出
+- **批量**：目录 + `-r` + `-d/--output-dir`；GUI 可选文件夹或多选文件
 
 ## 安装
 
@@ -75,8 +77,9 @@ exifwatermark photo.jpg add -o out.png \
   --font "Cascadia Code" --font-brand "Fira Code" \
   --logo logo/Nikon.png
 
-# 批量 / 递归 / 覆盖
+# 批量 / 递归 / 覆盖；-d 指定输出目录
 exifwatermark ./photos add -r --overwrite
+exifwatermark ./photos add -r -d ./out --format jpg
 
 # 列出字体族
 exifwatermark --list-fonts

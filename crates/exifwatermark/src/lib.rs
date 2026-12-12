@@ -13,5 +13,8 @@ mod tests;
 
 pub use error::{AppError, AppResult};
 pub use watermark::{
-    add_watermark_with_opts, BorderSizes, OutputOptions, WatermarkOpts, WatermarkSettings,
+    add_watermark_with_opts, apply_watermark_in_memory, encode_jpeg, load_preview_source,
+    render_preview_jpeg,
+    scale_opts_for_preview, BorderSizes, OutputOptions, PreviewSource, WatermarkOpts,
+    WatermarkSettings, PREVIEW_MAX_EDGE,
 };

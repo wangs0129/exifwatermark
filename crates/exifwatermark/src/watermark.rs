@@ -124,7 +124,11 @@ impl WatermarkOpts {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutputOptions {
+    /// Exact output file (single-file mode). Ignored for multi-file batches
+    /// unless it points at an existing directory (then treated as [`output_dir`]).
     pub output: Option<PathBuf>,
+    /// Directory for batch outputs (`<stem>_watermarked.<ext>`). Created if missing.
+    pub output_dir: Option<PathBuf>,
     pub overwrite: bool,
     pub format: Option<String>,
     pub write_exif: bool,
@@ -137,6 +141,130 @@ impl OutputOptions {
     }
 }
 
+/// Longest preview edge. Small enough that frost+text stay interactive.
+pub const PREVIEW_MAX_EDGE: u32 = 960;
+
+/// Downscaled pixels plus original size (so explicit px settings can be scaled).
+#[derive(Clone)]
+pub struct PreviewSource {
+    pub image: DynamicImage,
+    pub orig_width: u32,
+    pub orig_height: u32,
+    pub preview_width: u32,
+    pub preview_height: u32,
+}
+
+/// Decode once, immediately shrink. RAW/JPEG decode is the expensive part.
+pub fn load_preview_source(path: &Path, max_edge: u32) -> AppResult<(PreviewSource, crate::exif::ExifData)> {
+    use image::GenericImageView;
+    let img = load_image(path)?;
+    let (orig_width, orig_height) = img.dimensions();
+    let exif = crate::exif::read_exif(path)?;
+    let image = downscale_for_preview(&img, max_edge);
+    let (preview_width, preview_height) = image.dimensions();
+    Ok((
+        PreviewSource {
+            image,
+            orig_width,
+            orig_height,
+            preview_width,
+            preview_height,
+        },
+        exif,
+    ))
+}
+
+/// Fast GUI preview: in-memory JPEG, no disk, no EXIF write.
+///
+/// `source` must already be downscaled (see [`load_preview_source`]). Explicit
+/// font/panel pixel sizes are scaled from the original width so the bar matches
+/// a full-resolution export. Auto sizes (`font_size` ≤ 16, `border_*` = 0) follow
+/// the preview width and stay proportionally identical.
+pub fn render_preview_jpeg(
+    source: &PreviewSource,
+    opts: &WatermarkOpts,
+    exif: &crate::exif::ExifData,
+    quality: u8,
+) -> AppResult<Vec<u8>> {
+    let preview_w = source.preview_width.max(1);
+    let scaled = scale_opts_for_preview(opts, source.orig_width.max(1), preview_w);
+    let out = apply_watermark_in_memory(source.image.clone(), &scaled, exif)?;
+    encode_jpeg(&out, quality)
+}
+
+pub fn scale_opts_for_preview(opts: &WatermarkOpts, orig_w: u32, preview_w: u32) -> WatermarkOpts {
+    let s = preview_w as f32 / orig_w.max(1) as f32;
+    if (s - 1.0).abs() < 0.01 {
+        return opts.clone();
+    }
+    let mut o = opts.clone();
+    if o.font_size > 16 {
+        o.font_size = ((o.font_size as f32) * s).round().clamp(8.0, 80.0) as u32;
+    }
+    if let Some(b) = o.font_size_brand {
+        o.font_size_brand = Some(((b as f32) * s).round().clamp(8.0, 120.0) as u32);
+    }
+    if o.border_bottom != 0 {
+        o.border_bottom = ((o.border_bottom as f32) * s).round().max(1.0) as u32;
+    }
+    if o.border_side != 0 {
+        o.border_side = ((o.border_side as f32) * s).round().max(1.0) as u32;
+    }
+    o
+}
+
+fn downscale_for_preview(img: &DynamicImage, max_edge: u32) -> DynamicImage {
+    use image::{imageops::FilterType, GenericImageView};
+    let (w, h) = img.dimensions();
+    let edge = w.max(h);
+    if max_edge == 0 || edge <= max_edge {
+        return img.clone();
+    }
+    let scale = max_edge as f32 / edge as f32;
+    let nw = ((w as f32) * scale).round().max(1.0) as u32;
+    let nh = ((h as f32) * scale).round().max(1.0) as u32;
+    DynamicImage::ImageRgba8(image::imageops::resize(
+        &img.to_rgba8(),
+        nw,
+        nh,
+        FilterType::Triangle,
+    ))
+}
+
+pub fn encode_jpeg(img: &DynamicImage, quality: u8) -> AppResult<Vec<u8>> {
+    use image::codecs::jpeg::JpegEncoder;
+    let rgb = img.to_rgb8();
+    let mut buf = Vec::new();
+    JpegEncoder::new_with_quality(&mut buf, quality.clamp(40, 95))
+        .encode(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(AppError::ImageError)?;
+    Ok(buf)
+}
+
+/// Apply frost + text in memory (no I/O). Used by export and preview.
+pub fn apply_watermark_in_memory(
+    img: DynamicImage,
+    opts: &WatermarkOpts,
+    exif: &crate::exif::ExifData,
+) -> AppResult<DynamicImage> {
+    let (effective_font_size, borders) = compute_effective_sizes(&img, opts, exif)?;
+    let mut watermarked = DynamicImage::ImageRgba8(img.to_rgba8());
+    draw_sony_panel(&mut watermarked, &borders, opts.blur_radius, opts.opacity)?;
+    render_sony_watermark(
+        &mut watermarked,
+        opts,
+        effective_font_size,
+        exif,
+        &borders,
+    )?;
+    Ok(watermarked)
+}
+
 /// Core pipeline: clap-free; used by CLI and GUI.
 pub fn add_watermark_with_opts(
     input: &Path,
@@ -146,17 +274,7 @@ pub fn add_watermark_with_opts(
 ) -> AppResult<()> {
     let img = load_image(input)?;
     let exif = crate::exif::read_exif(input)?;
-    let (effective_font_size, borders) = compute_effective_sizes(&img, opts, &exif)?;
-
-    let mut watermarked = DynamicImage::ImageRgba8(img.to_rgba8());
-    draw_sony_panel(&mut watermarked, &borders, opts.blur_radius, opts.opacity)?;
-    render_sony_watermark(
-        &mut watermarked,
-        opts,
-        effective_font_size,
-        &exif,
-        &borders,
-    )?;
+    let watermarked = apply_watermark_in_memory(img, opts, &exif)?;
     save_image(&watermarked, output)?;
 
     if write_exif {

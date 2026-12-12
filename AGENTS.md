@@ -98,9 +98,11 @@ npm run tauri build        # 桌面安装包；与 CLI Release 分开发布
 Tauri commands（`apps/gui/src-tauri/src/lib.rs`）：
 - `list_fonts`
 - `read_exif`
+- `prepare_preview` / `preview_watermark`：解码一次并缓存降采样图（最长边 960），预览不写盘、不写 EXIF
 - `add_watermark` ← `WatermarkSettings` + `OutputOptions`（含 format）
+- `add_watermark_batch` / `add_watermark_paths` / `list_batch_images`：批量；进度事件 `batch-progress`
 
-GUI 控件对齐 CLI：`opacity`/`blur`/`border-*`/`font-size*` 滑块+数值框；字体下拉（可筛选）+ `.ttf/.otf` 文件选择；Logo / 输入 / 输出走系统文件对话框。`add_watermark` 用 `spawn_blocking`，前端显示 Saving… 遮罩。
+GUI 控件对齐 CLI：`opacity`/`blur`/`border-*`/`font-size*` 滑块+数值框；字体下拉（可筛选）+ `.ttf/.otf` 文件选择；Logo / 输入 / 输出走系统文件对话框。`add_watermark` 用 `spawn_blocking`，前端显示 Saving… 遮罩。滑块防抖约 130ms 触发预览。批量：文件夹或多选，可选递归与输出目录。
 
 不要让 GUI `Command::new("exifwatermark")` 调 CLI。
 
@@ -124,7 +126,7 @@ Workspace 共用根目录 `target/`，debug 产物容易到数 GB。需要腾空
 - 改 CLI 文案：同步 `crates/exifwatermark-cli/src/i18n.rs` 各语言键
 - 新增 clap 字段：在 `localize_args` 的 id 匹配表中登记
 - 核心逻辑只改 `crates/exifwatermark`；CLI/GUI 只做适配
-- 水印入口：`WatermarkSettings` → `WatermarkOpts::from_settings` → `add_watermark_with_opts`
+- 水印入口：`WatermarkSettings` → `WatermarkOpts::from_settings` → `add_watermark_with_opts`；预览：`load_preview_source` → `render_preview_jpeg`
 - 不要重新引入 exiftool/magick 依赖（除非用户明确要求）
 - README / 本文件与代码行为保持一致
 

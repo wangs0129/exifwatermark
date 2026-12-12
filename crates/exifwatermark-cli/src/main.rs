@@ -53,6 +53,7 @@ fn main() -> anyhow::Result<()> {
             exif: true,
             recursive: false,
             output: None,
+            output_dir: None,
         })
     });
 
@@ -80,6 +81,7 @@ fn settings_from_add(args: &cli::AddArgs) -> WatermarkSettings {
 fn output_from_add(args: &cli::AddArgs) -> OutputOptions {
     OutputOptions {
         output: args.output.clone(),
+        output_dir: args.output_dir.clone(),
         overwrite: args.overwrite,
         format: args.format.clone(),
         write_exif: args.exif,
@@ -99,16 +101,28 @@ fn run_command(command: Commands, input_path: &PathBuf) -> anyhow::Result<()> {
 
             let opts = WatermarkOpts::from_settings(&settings_from_add(&args))
                 .map_err(|e| anyhow::anyhow!("{}", e))?;
-            let output = output_from_add(&args);
+            let mut output = output_from_add(&args);
+            let batch_mode = files.len() > 1;
+            if batch_mode {
+                if let Some(ref p) = output.output {
+                    if p.is_dir() && output.output_dir.is_none() {
+                        output.output_dir = Some(p.clone());
+                        output.output = None;
+                    }
+                }
+            }
 
             if files.len() == 1 {
-                let out = batch::process_single_add(&files[0], &opts, &output)
+                let out = batch::process_single_add(&files[0], &opts, &output, false)
                     .map_err(|e| anyhow::anyhow!("{}", e))?;
                 println!("{}: {}", t("msg.watermark_added"), out.display());
             } else {
+                if let Some(ref dir) = output.output_dir {
+                    println!("{}: {}", t("msg.output_dir"), dir.display());
+                }
                 for path in &files {
                     println!("Processing: {}", path.display());
-                    match batch::process_single_add(path, &opts, &output) {
+                    match batch::process_single_add(path, &opts, &output, true) {
                         Ok(out) => println!("  → Saved to: {}", out.display()),
                         Err(e) => eprintln!("  ✗ Error: {}", e),
                     }

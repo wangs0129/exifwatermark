@@ -72,4 +72,74 @@ mod tests {
         assert!(WatermarkOpts::parse_hex_color("xyz").is_err());
         assert!(WatermarkOpts::parse_hex_color("#fff").is_err());
     }
+
+    #[test]
+    fn test_scale_opts_for_preview_explicit_px() {
+        use crate::watermark::scale_opts_for_preview;
+        let opts = WatermarkOpts {
+            border_bottom: 80,
+            border_side: 20,
+            font_path: std::path::PathBuf::from("x"),
+            font_brand_path: std::path::PathBuf::from("x"),
+            font_size: 40,
+            font_size_brand: Some(48),
+            logo: None,
+            logo_tint: false,
+            text_color: image::Rgba([255, 255, 255, 255]),
+            opacity: 0.7,
+            blur_radius: 3,
+        };
+        let scaled = scale_opts_for_preview(&opts, 4000, 1000);
+        assert_eq!(scaled.border_bottom, 20);
+        assert_eq!(scaled.border_side, 5);
+        assert_eq!(scaled.font_size, 10);
+        assert_eq!(scaled.font_size_brand, Some(12));
+    }
+
+    #[test]
+    fn test_scale_opts_keeps_auto_font() {
+        use crate::watermark::scale_opts_for_preview;
+        let opts = WatermarkOpts {
+            border_bottom: 0,
+            border_side: 0,
+            font_path: std::path::PathBuf::from("x"),
+            font_brand_path: std::path::PathBuf::from("x"),
+            font_size: 12,
+            font_size_brand: None,
+            logo: None,
+            logo_tint: false,
+            text_color: image::Rgba([255, 255, 255, 255]),
+            opacity: 0.7,
+            blur_radius: 3,
+        };
+        let scaled = scale_opts_for_preview(&opts, 4000, 1000);
+        assert_eq!(scaled.font_size, 12);
+        assert_eq!(scaled.border_bottom, 0);
+    }
+
+    #[test]
+    fn test_batch_output_dir_path() {
+        use crate::batch::determine_output_path;
+        use crate::watermark::OutputOptions;
+        let input = std::path::Path::new("/photos/a.jpg");
+        let opts = OutputOptions {
+            output_dir: Some(std::path::PathBuf::from("/out")),
+            ..Default::default()
+        };
+        let p = determine_output_path(input, &opts, true).unwrap();
+        assert_eq!(p, std::path::PathBuf::from("/out/a_watermarked.jpg"));
+    }
+
+    #[test]
+    fn test_batch_ignores_single_file_output() {
+        use crate::batch::determine_output_path;
+        use crate::watermark::OutputOptions;
+        let input = std::path::Path::new("/photos/a.jpg");
+        let opts = OutputOptions {
+            output: Some(std::path::PathBuf::from("/tmp/one.png")),
+            ..Default::default()
+        };
+        let p = determine_output_path(input, &opts, true).unwrap();
+        assert_eq!(p, std::path::PathBuf::from("/photos/a_watermarked.jpg"));
+    }
 }

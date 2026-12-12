@@ -339,8 +339,14 @@ Example: --blur-radius 2",
 Explicit output path for one input file.\n\
   • Extension picks the encoder if --format is omitted (.png / .jpg / .webp, …)\n\
   • Without -o and without --overwrite → <stem>_watermarked.<ext> beside the input\n\
-  • Directory / batch mode: ignored (each file gets *_watermarked.* unless --overwrite)\n\
+  • Directory / batch mode: ignored unless the path is a directory (then used as --output-dir)\n\
+  • Prefer --output-dir / -d for folders\n\
 Example: -o out.png",
+        "add.output_dir" => "-d/--output-dir: write batch results into this directory",
+        "add.output_dir.long" => "\
+When INPUT is a folder (or several files), write each result as <stem>_watermarked.<ext>\n\
+inside DIR (created if missing). With --overwrite, files are still written in place.\n\
+Example: exifwatermark ./photos add -r -d ./out",
 
         // remove
         "remove.border_height" => "Pixels to crop from the bottom (default 40)",
@@ -373,6 +379,7 @@ Example: -o out.png",
         "msg.unknown_field" => "Unknown field",
         "msg.no_exif" => "(No EXIF data found)",
         "msg.exif_header" => "EXIF Data for",
+        "msg.output_dir" => "Output directory",
 
         _ => "???",
     }
@@ -543,8 +550,14 @@ exifwatermark 在图片底部嵌入全宽毛玻璃面板，并以三区布局绘
 单张输入时的显式输出路径。\n\
   • 未指定 --format 时，由扩展名决定编码器（.png / .jpg / .webp …）\n\
   • 既无 -o 也无 --overwrite → 在输入旁生成 <名>_watermarked.<ext>\n\
-  • 目录/批量模式：忽略本选项（各文件用 *_watermarked.*，或加 --overwrite）\n\
+  • 目录/批量模式：除非路径是目录（当作 --output-dir），否则忽略\n\
+  • 批量请用 --output-dir / -d\n\
 示例：-o out.png",
+        "add.output_dir" => "-d/--output-dir：批量结果写入此目录",
+        "add.output_dir.long" => "\
+INPUT 为文件夹时，每张写成 <名>_watermarked.<ext> 到 DIR（不存在则创建）。\n\
+加 --overwrite 仍原地覆盖。\n\
+示例：exifwatermark ./photos add -r -d ./out",
         "remove.border_height" => "从底部裁掉的像素高度（默认 40）",
         "remove.border_height.long" => "应与添加时的面板高度一致。自动高度可能需要实测后填写。",
         "remove.exif" => "同时移除水印相关 EXIF（默认开启）",
@@ -571,6 +584,7 @@ exifwatermark 在图片底部嵌入全宽毛玻璃面板，并以三区布局绘
         "msg.unknown_field" => "未知字段",
         "msg.no_exif" => "（未找到 EXIF 数据）",
         "msg.exif_header" => "EXIF 信息：",
+        "msg.output_dir" => "输出目录",
         _ => return None,
     })
 }
@@ -706,8 +720,12 @@ exifwatermark 在圖片底部嵌入全寬毛玻璃面板，並以三區版面繪
 單張輸入時的明確輸出路徑。\n\
   • 未指定 --format 時，由副檔名決定編碼器（.png / .jpg / .webp …）\n\
   • 既無 -o 也無 --overwrite → 在輸入旁產生 <名>_watermarked.<ext>\n\
-  • 目錄/批次模式：忽略本選項（各檔用 *_watermarked.*，或加 --overwrite）\n\
+  • 目錄/批次模式：除非路徑是目錄（當作 --output-dir），否則忽略\n\
 範例：-o out.png",
+        "add.output_dir" => "-d/--output-dir：批次結果寫入此目錄",
+        "add.output_dir.long" => "\
+INPUT 為資料夾時，每張寫成 <名>_watermarked.<ext> 到 DIR。\n\
+範例：exifwatermark ./photos add -r -d ./out",
         "remove.border_height" => "從底部裁掉的像素高度（預設 40）",
         "remove.border_height.long" => "應與加入時的面板高度一致。自動高度可能需要實測後填寫。",
         "remove.exif" => "同時移除浮水印相關 EXIF（預設開啟）",
@@ -734,6 +752,7 @@ exifwatermark 在圖片底部嵌入全寬毛玻璃面板，並以三區版面繪
         "msg.unknown_field" => "未知欄位",
         "msg.no_exif" => "（未找到 EXIF 資料）",
         "msg.exif_header" => "EXIF 資訊：",
+        "msg.output_dir" => "輸出目錄",
         _ => return None,
     })
 }
@@ -865,8 +884,12 @@ Exemple : --blur-radius 2",
 Chemin de sortie explicite pour une seule entrée.\n\
   • Sans --format, l'extension choisit le codec (.png / .jpg / .webp…)\n\
   • Sans -o ni --overwrite → <nom>_watermarked.<ext> à côté de l'entrée\n\
-  • Mode lot/répertoire : ignoré (*_watermarked.* ou --overwrite)\n\
+  • Mode lot : ignoré sauf si le chemin est un dossier (--output-dir)\n\
 Exemple : -o out.png",
+        "add.output_dir" => "-d/--output-dir : dossier des résultats par lots",
+        "add.output_dir.long" => "\
+Écrit <nom>_watermarked.<ext> dans DIR (créé si besoin).\n\
+Exemple : exifwatermark ./photos add -r -d ./out",
         "remove.border_height" => "Pixels à retirer en bas (défaut 40)",
         "remove.border_height.long" => "Doit correspondre à la hauteur ajoutée.",
         "remove.exif" => "Supprimer aussi les balises EXIF du filigrane",
@@ -893,6 +916,7 @@ Exemple : -o out.png",
         "msg.unknown_field" => "Champ inconnu",
         "msg.no_exif" => "(Aucune donnée EXIF)",
         "msg.exif_header" => "Données EXIF pour",
+        "msg.output_dir" => "Dossier de sortie",
         _ => return None,
     })
 }
@@ -1048,8 +1072,12 @@ exifwatermark встраивает матовую полосу внизу сни
 Явный путь вывода для одного входного файла.\n\
   • Без --format расширение выбирает кодек (.png / .jpg / .webp…)\n\
   • Без -o и без --overwrite → <имя>_watermarked.<ext> рядом со входом\n\
-  • Пакет/каталог: игнорируется (*_watermarked.* или --overwrite)\n\
+  • Пакет/каталог: игнорируется, если путь не каталог (--output-dir)\n\
 Пример: -o out.png",
+        "add.output_dir" => "-d/--output-dir: каталог пакетных результатов",
+        "add.output_dir.long" => "\
+Пишет <имя>_watermarked.<ext> в DIR (создаётся при необходимости).\n\
+Пример: exifwatermark ./photos add -r -d ./out",
         "remove.border_height" => "Пикселей обрезать снизу (по умолчанию 40)",
         "remove.border_height.long" => "Должно совпадать с высотой при добавлении.",
         "remove.exif" => "Также удалить EXIF водяного знака",
@@ -1076,6 +1104,7 @@ exifwatermark встраивает матовую полосу внизу сни
         "msg.unknown_field" => "Неизвестное поле",
         "msg.no_exif" => "(EXIF не найден)",
         "msg.exif_header" => "EXIF для",
+        "msg.output_dir" => "Каталог вывода",
         _ => return None,
     })
 }
@@ -1153,6 +1182,7 @@ fn localize_args(mut cmd: Command, l: Lang) -> Command {
             }
             "recursive" => ("add.recursive", "add.recursive.long"),
             "output" => ("add.output", "add.output.long"),
+            "output_dir" => ("add.output_dir", "add.output_dir.long"),
             "json" => ("show.json", "show.json.long"),
             "field" => ("show.field", "show.field.long"),
             _ => continue,

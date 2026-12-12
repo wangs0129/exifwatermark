@@ -107,6 +107,10 @@ pub struct AddArgs {
     /// Output path (single-file mode)
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
+
+    /// Output directory for batch jobs (`<stem>_watermarked.<ext>`)
+    #[arg(short = 'd', long = "output-dir", value_name = "DIR")]
+    pub output_dir: Option<PathBuf>,
 }
 
 #[derive(Args, Debug, Clone)]

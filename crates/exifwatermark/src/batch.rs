@@ -7,7 +7,8 @@ use crate::watermark::{self, OutputOptions, WatermarkOpts};
 /// Find all image files in a path (file or directory)
 pub fn find_images(path: &Path, recursive: bool) -> AppResult<Vec<PathBuf>> {
     let extensions = [
-        "jpg", "jpeg", "png", "webp", "gif", "bmp", "tiff", "nef", "cr2", "raw",
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "nef", "cr2", "cr3",
+        "raf", "orf", "sr2", "dng", "arw", "raw",
     ];
 
     if path.is_file() {
@@ -74,18 +75,39 @@ pub fn batch_add(
     opts: &WatermarkOpts,
     output: &OutputOptions,
 ) -> AppResult<ProcessingStats> {
-    let mut stats = ProcessingStats::new();
+    batch_add_with_progress(files, opts, output, |_, _, _, _| {})
+}
 
-    for file in files {
+/// Same as [`batch_add`], with a per-file callback `(index, total, input, result)`.
+pub fn batch_add_with_progress<F>(
+    files: &[PathBuf],
+    opts: &WatermarkOpts,
+    output: &OutputOptions,
+    mut on_progress: F,
+) -> AppResult<ProcessingStats>
+where
+    F: FnMut(usize, usize, &Path, Result<&Path, &str>),
+{
+    let mut stats = ProcessingStats::new();
+    let total = files.len();
+
+    if let Some(ref dir) = output.output_dir {
+        std::fs::create_dir_all(dir).map_err(AppError::IoError)?;
+    }
+
+    for (i, file) in files.iter().enumerate() {
         stats.total += 1;
-        match process_single_add(file, opts, output) {
+        match process_single_add(file, opts, output, total > 1) {
             Ok(output_path) => {
+                on_progress(i + 1, total, file, Ok(output_path.as_path()));
                 stats.success += 1;
                 stats.outputs.push(output_path);
             }
             Err(e) => {
+                let msg = e.to_string();
+                on_progress(i + 1, total, file, Err(msg.as_str()));
                 stats.failed += 1;
-                stats.errors.push((file.clone(), e.to_string()));
+                stats.errors.push((file.clone(), msg));
             }
         }
     }
@@ -97,17 +119,24 @@ pub fn process_single_add(
     input: &Path,
     opts: &WatermarkOpts,
     output: &OutputOptions,
+    batch: bool,
 ) -> AppResult<PathBuf> {
-    let out = determine_output_path(input, output)?;
+    let out = determine_output_path(input, output, batch)?;
+    if let Some(parent) = out.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::create_dir_all(parent).map_err(AppError::IoError)?;
+        }
+    }
     watermark::add_watermark_with_opts(input, &out, opts, output.write_exif)?;
     Ok(out)
 }
 
-fn determine_output_path(input: &Path, output: &OutputOptions) -> AppResult<PathBuf> {
-    if let Some(ref path) = output.output {
-        return Ok(path.clone());
-    }
-
+/// `batch` true: never write every file to the same `-o` file path.
+pub fn determine_output_path(
+    input: &Path,
+    output: &OutputOptions,
+    batch: bool,
+) -> AppResult<PathBuf> {
     if output.overwrite {
         return Ok(input.to_path_buf());
     }
@@ -118,8 +147,23 @@ fn determine_output_path(input: &Path, output: &OutputOptions) -> AppResult<Path
         .unwrap_or("output");
     let ext = input.extension().and_then(|e| e.to_str()).unwrap_or("jpg");
     let final_ext = output.format.as_deref().unwrap_or(ext);
-
     let output_name = format!("{}_watermarked.{}", stem, final_ext);
+
+    if let Some(ref dir) = output.output_dir {
+        return Ok(dir.join(&output_name));
+    }
+
+    if let Some(ref path) = output.output {
+        if path.is_dir() || batch {
+            if path.is_dir() {
+                return Ok(path.join(&output_name));
+            }
+            // batch + -o file: fall through to sidecar next to each input
+        } else {
+            return Ok(path.clone());
+        }
+    }
+
     let output_dir = input
         .parent()
         .map(PathBuf::from)
@@ -128,7 +172,7 @@ fn determine_output_path(input: &Path, output: &OutputOptions) -> AppResult<Path
     Ok(output_dir.join(output_name))
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize)]
 pub struct ProcessingStats {
     pub total: usize,
     pub success: usize,
